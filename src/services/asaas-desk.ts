@@ -146,6 +146,10 @@ function accessThrough(due: Date) {
   return { until: new Date(due.getTime() + 24 * 60 * 60 * 1000), day: due.toISOString().slice(0, 10) };
 }
 
+function isStoreOrder(description?: string | null) {
+  return /pedido\s*\d+/i.test(description ?? '');
+}
+
 function planFrom(description: string | null | undefined, cycleCents: number, monthlyCents: number) {
   if (monthlyCents <= 0) return null;
   const text = (description ?? '').toLowerCase();
@@ -218,8 +222,11 @@ export function asaasDeskForMember(
 ): AsaasDeskMatch | null {
   const customers = uniqueCustomers(index, identity);
   if (customers.length === 0) return null;
-  const subscriptions = customers.flatMap((customer) => index.subscriptions.get(customer.id) ?? []);
-  const payments = customers.flatMap((customer) => index.payments.get(customer.id) ?? []).filter((payment) => !payment.deleted);
+  const linked = customers.flatMap((customer) => index.subscriptions.get(customer.id) ?? []);
+  const orderSubscriptionIds = new Set(linked.filter((subscription) => isStoreOrder(subscription.description)).map((subscription) => subscription.id));
+  const subscriptions = linked.filter((subscription) => !orderSubscriptionIds.has(subscription.id));
+  const payments = customers.flatMap((customer) => index.payments.get(customer.id) ?? [])
+    .filter((payment) => !payment.deleted && !isStoreOrder(payment.description) && !(payment.subscription && orderSubscriptionIds.has(payment.subscription)));
   const subscription = latestSubscription(subscriptions);
   if (!subscription && payments.length === 0) return null;
 

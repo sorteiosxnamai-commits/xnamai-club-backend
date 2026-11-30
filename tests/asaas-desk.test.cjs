@@ -142,3 +142,63 @@ test('a customer without the same e-mail still matches a unique company name', (
   }, now);
   assert.equal(match.active, true);
 });
+
+test('a store order is not shown as an Asaas club plan', () => {
+  const data = snapshot({
+    subscriptions: [{
+      id: 'sub_order',
+      customer: 'cus_1',
+      value: 4582.39,
+      cycle: 'MONTHLY',
+      status: 'ACTIVE',
+      billingType: 'PIX',
+      description: 'Referente Pedido 95303.',
+      dateCreated: '2026-11-29',
+      nextDueDate: '2026-12-29',
+      deleted: false,
+    }],
+    payments: [{
+      id: 'pay_order',
+      customer: 'cus_1',
+      subscription: 'sub_order',
+      value: 4582.39,
+      status: 'RECEIVED',
+      billingType: 'PIX',
+      description: 'Referente Pedido 95303.',
+      paymentDate: '2026-11-29',
+      dueDate: '2026-11-29',
+    }],
+  });
+  const match = asaasDeskForMember(indexAsaasCustomers(data), { email: 'paulovchorao.mtb@gmail.com' }, now);
+  assert.equal(match, null);
+});
+
+test('a store order does not replace the club plan on the same Asaas customer', () => {
+  const data = snapshot();
+  data.subscriptions.push({
+    id: 'sub_order',
+    customer: 'cus_1',
+    value: 4582.39,
+    cycle: 'MONTHLY',
+    status: 'ACTIVE',
+    billingType: 'PIX',
+    description: 'Referente Pedido 95303.',
+    dateCreated: '2026-11-29',
+    nextDueDate: '2026-12-29',
+    deleted: false,
+  });
+  data.payments.push({
+    id: 'pay_order',
+    customer: 'cus_1',
+    value: 4582.39,
+    status: 'RECEIVED',
+    billingType: 'PIX',
+    description: 'Referente Pedido 95303.',
+    paymentDate: '2026-11-29',
+    dueDate: '2026-11-29',
+  });
+  const match = asaasDeskForMember(indexAsaasCustomers(data), { email: 'paulovchorao.mtb@gmail.com' }, now);
+  assert.equal(match.plan.name, 'Plano Prioridade');
+  assert.equal(match.plan.monthlyPriceCents, 29797);
+  assert.match(match.validUntil, /^2026-12-02/);
+});
