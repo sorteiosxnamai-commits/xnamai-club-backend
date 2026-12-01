@@ -129,6 +129,30 @@ test('November received cash sums both Asaas charges and does not add MRR again'
   assert.equal(received.ids.size, 3);
 });
 
+test('a store order is left out of Club cash and one-time revenue', () => {
+  const start = new Date('2026-11-01T03:00:00.000Z');
+  const end = new Date('2026-12-01T03:00:00.000Z');
+  const subscriptions = [
+    subscription({ id: 'sub_order', description: 'Referente Pedido 95303.', value: 4582.39 }),
+    subscription(),
+  ];
+  const payments = [
+    { id: 'pay_order', subscription: 'sub_order', status: 'RECEIVED', paymentDate: '2026-11-20', value: 4582.39, description: 'Referente Pedido 95303.' },
+    { id: 'pay_order_child', subscription: 'sub_order', status: 'RECEIVED', paymentDate: '2026-11-21', value: 100 },
+    { id: 'pay_club', subscription: 'sub_1', status: 'RECEIVED', paymentDate: '2026-11-06', value: 149.97 },
+  ];
+  const received = asaasReceivedCents(payments, start, end, subscriptions);
+  assert.equal(received.cents, 14997);
+  assert.equal(received.ids.has('pay_club'), true);
+  const oneTime = asaasOneTimeCents({
+    subscriptions,
+    payments,
+    customers: [],
+  }, now, start, end, now);
+  assert.equal(oneTime, 0);
+  assert.equal(asaasMrrAt(subscriptions, now, new Set()).cents, 14997);
+});
+
 test('a paid Asaas charge is one-time revenue when its contract is outside that month MRR', () => {
   const start = new Date('2026-11-01T03:00:00.000Z');
   const end = new Date('2026-12-01T03:00:00.000Z');

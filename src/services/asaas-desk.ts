@@ -2,6 +2,7 @@ import {
   asaasCycleCents,
   asaasDateIso,
   asaasMonthlyCents,
+  isStoreOrder,
   mapAsaasPaymentStatus,
   parseAsaasDate,
   type AsaasCustomer,
@@ -144,10 +145,6 @@ function addCycle(from: Date, cycle?: string | null) {
 
 function accessThrough(due: Date) {
   return { until: new Date(due.getTime() + 24 * 60 * 60 * 1000), day: due.toISOString().slice(0, 10) };
-}
-
-function isStoreOrder(description?: string | null) {
-  return /pedido\s*\d+/i.test(description ?? '');
 }
 
 function planFrom(description: string | null | undefined, cycleCents: number, monthlyCents: number) {

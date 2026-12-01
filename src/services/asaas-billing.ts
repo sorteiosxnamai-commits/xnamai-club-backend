@@ -96,6 +96,19 @@ export function reaisToCents(value: number) {
   return Math.round(value * 100);
 }
 
+/** Store checkout text. Those charges are not Club subscription revenue. */
+export function isStoreOrder(description?: string | null) {
+  return /pedido\s*\d+/i.test(description ?? '');
+}
+
+export function storeSubscriptionIds(subscriptions: AsaasSubscription[]) {
+  return new Set(subscriptions.filter((subscription) => isStoreOrder(subscription.description)).map((subscription) => subscription.id));
+}
+
+function isStorePayment(payment: AsaasPayment, storeIds: Set<string>) {
+  return isStoreOrder(payment.description) || Boolean(payment.subscription && storeIds.has(payment.subscription));
+}
+
 export function parseAsaasDate(value?: string | null) {
   const day = value?.slice(0, 10);
   if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
@@ -135,6 +148,7 @@ export function asaasCountsTowardMrr(
   now = at,
   lastActivity: Date | null = null,
 ) {
+  if (isStoreOrder(subscription.description)) return false;
   const created = parseAsaasDate(subscription.dateCreated);
   if (created && created.getTime() > at.getTime()) return false;
   const end = parseAsaasDate(subscription.endDate);
@@ -214,12 +228,18 @@ export function asaasMrrAt(
   return { cents, subscribers, pastDue };
 }
 
-/** Money Asaas marked paid in the month. Each payment counts once, including the subscription charge. */
-export function asaasReceivedCents(payments: AsaasPayment[], start: Date, end: Date) {
+/** Club money Asaas marked paid in the month. Store orders stay out. Each payment counts once. */
+export function asaasReceivedCents(
+  payments: AsaasPayment[],
+  start: Date,
+  end: Date,
+  subscriptions: AsaasSubscription[] = [],
+) {
+  const storeIds = storeSubscriptionIds(subscriptions);
   const ids = new Set<string>();
   let cents = 0;
   for (const payment of payments) {
-    if (payment.deleted || !payment.id || ids.has(payment.id)) continue;
+    if (payment.deleted || !payment.id || ids.has(payment.id) || isStorePayment(payment, storeIds)) continue;
     if (!payment.status || !PAID_PAYMENT_STATUSES.has(payment.status)) continue;
     const paid = parseAsaasDate(payment.paymentDate || payment.clientPaymentDate || payment.creditDate);
     if (!paid || paid < start || paid >= end) continue;
@@ -233,9 +253,10 @@ export function asaasReceivedCents(payments: AsaasPayment[], start: Date, end: D
 export function asaasOneTimeCents(snapshot: AsaasSnapshot, at: Date, start: Date, end: Date, now = at) {
   const activity = lastActivityBySubscription(snapshot.payments);
   const recurring = asaasSubscriptionIdsForMrr(snapshot.subscriptions, at, activity, now);
+  const storeIds = storeSubscriptionIds(snapshot.subscriptions);
   let cents = 0;
   for (const payment of snapshot.payments) {
-    if (payment.deleted || !payment.status || !PAID_PAYMENT_STATUSES.has(payment.status)) continue;
+    if (payment.deleted || !payment.status || !PAID_PAYMENT_STATUSES.has(payment.status) || isStorePayment(payment, storeIds)) continue;
     const paid = parseAsaasDate(payment.paymentDate || payment.clientPaymentDate || payment.dueDate);
     if (!paid || paid < start || paid >= end) continue;
     if (payment.subscription && recurring.has(payment.subscription)) continue;

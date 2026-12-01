@@ -182,7 +182,7 @@ adminRouter.get('/dashboard', async (_req, res) => {
         };
       }
       const asaas = asaasSnapshot
-        ? asaasReceivedCents(asaasSnapshot.payments, month.start, month.end)
+        ? asaasReceivedCents(asaasSnapshot.payments, month.start, month.end, asaasSnapshot.subscriptions)
         : { cents: 0, ids: new Set<string>() };
       const stripe = stripeCash ?? stripeReceivedCents(charges, month.start, month.end, asaas.ids);
       return {
