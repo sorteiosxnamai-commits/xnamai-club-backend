@@ -6,6 +6,7 @@ import { AppDataSource } from '../config/data-source';
 import { Plan } from '../entities/Plan';
 import { User } from '../entities/User';
 import { applyStripeInvoice } from '../routes/subscriptions';
+import { processAsaasWebhook } from '../services/asaas-webhook';
 import { applySetupPaymentMethod, enforceSingleActiveStripeSubscription, fulfillPaidPixCheckout, PIX_MONTH_PURPOSE, upsertLocalSubscription } from '../services/stripe-billing';
 
 export const webhooksRouter = Router();
@@ -97,6 +98,18 @@ export async function stripeWebhookHandler(req: Request, res: Response) {
 
   res.json({ received: true });
 }
+
+export async function asaasWebhookHandler(req: Request, res: Response) {
+  try {
+    const outcome = await processAsaasWebhook(req.headers['asaas-access-token'], req.body);
+    return res.status(outcome.status).json(outcome.body);
+  } catch (error) {
+    console.error('Asaas webhook processing failed:', error);
+    return res.status(500).json({ message: 'Falha ao processar webhook.' });
+  }
+}
+
+webhooksRouter.post('/asaas', asaasWebhookHandler);
 
 webhooksRouter.post('/payment-provider', (_req, res) => {
   res.status(410).json({ message: 'Use /api/webhooks/stripe.' });

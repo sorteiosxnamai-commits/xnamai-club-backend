@@ -67,5 +67,9 @@ services:
         value: "false"
       - key: ASAAS_TIRONI_TECH_API_KEY
         sync: false
+      - key: ASAAS_WEBHOOK_TOKEN
+        sync: false
+      - key: ASAAS_TIRONI_TECH_WEBHOOK_TOKEN
+        sync: false
       - key: PUBLIC_API_URL
         value: https://xnamai-club-backend.onrender.com
