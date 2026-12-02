@@ -203,6 +203,13 @@ test('real Club routes: auth, plans, subscription, dashboard and member state', 
       passwordHash: await bcrypt.hash('x', 4), role: UserRole.CUSTOMER }));
 
     const memberUrl = '/api/atendimento/members';
+    const { Invoice, InvoiceStatus } = require('../dist/entities/Invoice');
+    const firstPaidAt = new Date('2026-10-01T12:00:00.000Z');
+    const secondPaidAt = new Date('2026-11-01T12:00:00.000Z');
+    await AppDataSource.getRepository(Invoice).save([
+      { subscription: boletoSubscription, amountCents: 14997, status: InvoiceStatus.PAID, dueDate: firstPaidAt, paidAt: firstPaidAt, gatewayInvoiceId: 'in_contract_1' },
+      { subscription: boletoSubscription, amountCents: 14997, status: InvoiceStatus.PAID, dueDate: secondPaidAt, paidAt: secondPaidAt, gatewayInvoiceId: 'in_contract_2' },
+    ]);
     const cashbackOf = (id) => `${memberUrl}/${id}/cashback-use`;
     const usedAt = async (id) => (await users.findOneByOrFail({ id })).launchCashbackUsedAt;
 
@@ -216,12 +223,19 @@ test('real Club routes: auth, plans, subscription, dashboard and member state', 
     const secondRow = desk.body.joined.find((row) => row.email === 'second@example.invalid');
     assert.equal(profileRow.subscription.plan.code, 'LAUNCH');
     assert.equal(profileRow.subscription.plan.name, 'Plano Basic');
+    assert.equal(profileRow.subscription.renewed, true);
+    assert.equal(profileRow.paymentMethod.type, 'BOLETO');
+    assert.equal(profileRow.boleto, true);
     assert.equal(profileRow.cashback.eligible, true);
     assert.equal(secondRow.document, '11222333000181');
     assert.equal(secondRow.phone, '(11) 98888-7777');
     assert.equal(secondRow.cashback.eligible, false);
     assert.equal(secondRow.cashback.amountCents, 0);
-    assert.equal((await request(memberUrl, anonymous)).status, 200);
+    const cachedDesk = await request(memberUrl, anonymous);
+    assert.equal(cachedDesk.status, 200);
+    const cachedProfile = cachedDesk.body.joined.find((row) => row.email === profile.email);
+    assert.equal(cachedProfile.subscription.renewed, true);
+    assert.equal(cachedProfile.paymentMethod.type, 'BOLETO');
 
     // Visitantes tambem marcam o cashback, sem ator autenticado.
     const cashback = await request(cashbackOf(user.id), { ...anonymous, method: 'POST' });

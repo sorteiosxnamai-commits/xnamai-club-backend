@@ -60,14 +60,17 @@ async function scanPaymentIntents(client: Stripe, latest: Map<string, { created:
   }
 }
 
-export async function boletoCustomerIds() {
-  if (cache && Date.now() - cache.at < CACHE_MS) return cache.ids;
+let inflight: Promise<Set<string>> | null = null;
+
+async function loadBoletoCustomerIds() {
   const client = stripe;
   if (!client) return new Set<string>();
 
   const latest = new Map<string, { created: number; boleto: boolean }>();
-  await scanCharges(client, latest);
-  await scanPaymentIntents(client, latest);
+  await Promise.all([
+    scanCharges(client, latest),
+    scanPaymentIntents(client, latest),
+  ]);
 
   const ids = new Set<string>();
   for (const [id, info] of latest) {
@@ -75,4 +78,14 @@ export async function boletoCustomerIds() {
   }
   cache = { at: Date.now(), ids };
   return ids;
+}
+
+export async function boletoCustomerIds() {
+  if (cache && Date.now() - cache.at < CACHE_MS) return cache.ids;
+  if (!inflight) {
+    inflight = loadBoletoCustomerIds().finally(() => {
+      inflight = null;
+    });
+  }
+  return inflight;
 }

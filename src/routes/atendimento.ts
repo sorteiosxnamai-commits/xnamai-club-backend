@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import { In } from 'typeorm';
 import { AppDataSource } from '../config/data-source';
 import { LAUNCH_CASHBACK_CUTOFF } from '../config/business-rules';
 import { User, UserRole } from '../entities/User';
@@ -14,8 +13,16 @@ import { loadAsaasSnapshot } from '../services/asaas-billing';
 import { asaasDeskForMember, attachAsaasDesk, indexAsaasCustomers, type AsaasDeskIndex } from '../services/asaas-desk';
 import { reconcilePaidPixSessions, repairPaidThroughSubscriptions, syncRecentStripeSubscriptions, syncRecentStripeSubscriptionsInBackground } from '../services/stripe-billing';
 
-const MEMBERS_CACHE_KEY = 'atendimento:members:v11';
-const MEMBERS_CACHE_TTL = 45;
+const MEMBERS_CACHE_KEY = 'atendimento:members:v12';
+const MEMBERS_CACHE_TTL = 5 * 60;
+const DESK_REFRESH_INTERVAL_MS = 60_000;
+const REFRESH_SYNC_BUDGET_MS = 4000;
+
+type MembersCache = { joined: unknown[]; unsigned: unknown[] };
+
+let cacheGeneration = 0;
+let deskRefreshRunning = false;
+let deskRefreshAt = 0;
 
 export const atendimentoRouter = Router();
 
@@ -48,11 +55,32 @@ function latestSubscription(user: User) {
 }
 
 async function findByIds<T>(ids: string[], load: (chunk: string[]) => Promise<T[]>) {
-  const rows: T[] = [];
-  for (let index = 0; index < ids.length; index += 400) {
-    rows.push(...await load(ids.slice(index, index + 400)));
+  if (ids.length === 0) return [];
+  const chunks: string[][] = [];
+  for (let index = 0; index < ids.length; index += 400) chunks.push(ids.slice(index, index + 400));
+  const rows = await Promise.all(chunks.map((chunk) => load(chunk)));
+  return rows.flat();
+}
+
+function rawValue(row: Record<string, unknown>, name: string) {
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(row)) {
+    if (key.toLowerCase() === target) return value;
   }
-  return rows;
+  return undefined;
+}
+
+function asFlag(value: unknown) {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
+function asDate(value: unknown) {
+  if (value instanceof Date) return value;
+  if (typeof value === 'string' || typeof value === 'number') {
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) return date;
+  }
+  return null;
 }
 
 function latestPaymentMethod(user: User) {
@@ -134,8 +162,74 @@ function serializeMember(user: User, boletoIds: Set<string>) {
   };
 }
 
+async function attachPaidInvoices(users: User[]) {
+  const subscriptionIds = users.flatMap((user) => (user.subscriptions ?? []).map((subscription) => subscription.id));
+  if (subscriptionIds.length === 0) return;
+  const invoices = await findByIds(subscriptionIds, (ids) => AppDataSource.getRepository(Invoice)
+    .createQueryBuilder('invoice')
+    .innerJoin('invoice.subscription', 'subscription')
+    .select('subscription.id', 'subscriptionId')
+    .addSelect('invoice.status', 'status')
+    .addSelect('invoice.paidAt', 'paidAt')
+    .addSelect('invoice.createdAt', 'createdAt')
+    .where('invoice.status = :status', { status: InvoiceStatus.PAID })
+    .andWhere('subscription.id IN (:...ids)', { ids })
+    .getRawMany());
+  const bySubscription = new Map(
+    users.flatMap((user) => (user.subscriptions ?? []).map((subscription) => [subscription.id, subscription] as const)),
+  );
+  for (const invoice of invoices) {
+    const row = invoice as Record<string, unknown>;
+    const subscriptionId = rawValue(row, 'subscriptionId');
+    const subscription = typeof subscriptionId === 'string' ? bySubscription.get(subscriptionId) : undefined;
+    if (!subscription) continue;
+    const createdAt = asDate(rawValue(row, 'createdAt')) ?? new Date(0);
+    subscription.invoices.push({
+      status: String(rawValue(row, 'status') ?? InvoiceStatus.PAID) as InvoiceStatus,
+      paidAt: asDate(rawValue(row, 'paidAt')),
+      createdAt,
+    } as Invoice);
+  }
+}
+
+async function attachPaymentMethods(users: User[]) {
+  const userIds = users.map((user) => user.id);
+  if (userIds.length === 0) return;
+  const methods = await findByIds(userIds, (ids) => AppDataSource.getRepository(PaymentMethod)
+    .createQueryBuilder('method')
+    .innerJoin('method.user', 'owner')
+    .select('owner.id', 'userId')
+    .addSelect('method.type', 'type')
+    .addSelect('method.cardBrand', 'cardBrand')
+    .addSelect('method.cardLastFour', 'cardLastFour')
+    .addSelect('method.active', 'active')
+    .addSelect('method.createdAt', 'createdAt')
+    .where('owner.id IN (:...ids)', { ids })
+    .getRawMany());
+  const byUser = new Map(users.map((user) => [user.id, user] as const));
+  for (const method of methods) {
+    const row = method as Record<string, unknown>;
+    const userId = rawValue(row, 'userId');
+    const owner = typeof userId === 'string' ? byUser.get(userId) : undefined;
+    if (!owner) continue;
+    const brand = rawValue(row, 'cardBrand');
+    const lastFour = rawValue(row, 'cardLastFour');
+    owner.paymentMethods.push({
+      type: String(rawValue(row, 'type') ?? '') as PaymentMethodType,
+      cardBrand: typeof brand === 'string' ? brand : null,
+      cardLastFour: typeof lastFour === 'string' ? lastFour : null,
+      active: asFlag(rawValue(row, 'active')),
+      createdAt: asDate(rawValue(row, 'createdAt')) ?? new Date(0),
+    } as PaymentMethod);
+  }
+}
+
 async function listMembers(forceAsaas = false) {
-  const asaasIndex = await loadAsaasSnapshot(forceAsaas).then((snapshot) => snapshot ? indexAsaasCustomers(snapshot) : null);
+  const asaasPromise = loadAsaasSnapshot(forceAsaas).then((snapshot) => snapshot ? indexAsaasCustomers(snapshot) : null);
+  const boletoPromise = boletoCustomerIds().catch((error: unknown) => {
+    console.error('Falha ao identificar pagamentos por boleto:', error);
+    return new Set<string>();
+  });
   const users = await AppDataSource.getRepository(User)
     .createQueryBuilder('user')
     .leftJoinAndSelect('user.subscriptions', 'subscription')
@@ -150,37 +244,12 @@ async function listMembers(forceAsaas = false) {
     for (const subscription of user.subscriptions ?? []) subscription.invoices = [];
   }
 
-  const subscriptionIds = users.flatMap((user) => (user.subscriptions ?? []).map((subscription) => subscription.id));
-  const userIds = users.map((user) => user.id);
-  if (subscriptionIds.length) {
-    const invoices = await findByIds(subscriptionIds, (ids) => AppDataSource.getRepository(Invoice).find({
-      where: { status: InvoiceStatus.PAID, subscription: { id: In(ids) } },
-    }));
-    const bySubscription = new Map(
-      users.flatMap((user) => (user.subscriptions ?? []).map((subscription) => [subscription.id, subscription] as const)),
-    );
-    for (const invoice of invoices) {
-      const subscription = invoice.subscription?.id ? bySubscription.get(invoice.subscription.id) : undefined;
-      if (subscription) subscription.invoices.push(invoice);
-    }
-  }
-  if (userIds.length) {
-    const methods = await findByIds(userIds, (ids) => AppDataSource.getRepository(PaymentMethod).find({
-      where: { user: { id: In(ids) } },
-    }));
-    const byUser = new Map(users.map((user) => [user.id, user] as const));
-    for (const method of methods) {
-      const owner = method.user?.id ? byUser.get(method.user.id) : undefined;
-      if (owner) owner.paymentMethods.push(method);
-    }
-  }
-
-  let boletoIds = new Set<string>();
-  try {
-    boletoIds = await boletoCustomerIds();
-  } catch (error) {
-    console.error('Falha ao identificar pagamentos por boleto:', error);
-  }
+  const [asaasIndex, boletoIds] = await Promise.all([
+    asaasPromise,
+    boletoPromise,
+    attachPaidInvoices(users),
+    attachPaymentMethods(users),
+  ]);
 
   const joined = [];
   const unsigned = [];
@@ -203,43 +272,106 @@ async function listMembers(forceAsaas = false) {
   return { joined, unsigned };
 }
 
+function rejectAfter(ms: number, message: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const promise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return { promise, cancel: () => clearTimeout(timer) };
+}
+
+async function storeMembersCache(generation: number, payload: MembersCache) {
+  if (generation !== cacheGeneration) return;
+  await cacheSet(MEMBERS_CACHE_KEY, payload, MEMBERS_CACHE_TTL);
+}
+
+async function rebuildMembersCache(generation: number) {
+  if (generation !== cacheGeneration) return;
+  try {
+    const payload = await listMembers(false);
+    await storeMembersCache(generation, payload);
+  } catch (error) {
+    console.error('Falha ao atualizar o cache do atendimento:', error);
+  }
+}
+
+function scheduleMembersRefresh() {
+  const now = Date.now();
+  if (deskRefreshRunning || (deskRefreshAt && now - deskRefreshAt < DESK_REFRESH_INTERVAL_MS)) return;
+  deskRefreshRunning = true;
+  const generation = cacheGeneration;
+  void (async () => {
+    try {
+      try {
+        await repairPaidThroughSubscriptions(false);
+      } catch (error) {
+        console.error('Falha ao reparar períodos pagos:', error);
+      }
+      await syncRecentStripeSubscriptionsInBackground();
+      if (generation !== cacheGeneration) return;
+      await rebuildMembersCache(generation);
+      if (generation === cacheGeneration) deskRefreshAt = Date.now();
+    } catch (error) {
+      console.error('Falha ao atualizar a lista de atendimento:', error);
+    } finally {
+      deskRefreshRunning = false;
+    }
+  })();
+}
+
+function invalidateMembersCache() {
+  cacheGeneration += 1;
+  return cacheDel(MEMBERS_CACHE_KEY);
+}
+
 atendimentoRouter.get('/members', async (req, res) => {
   const refresh = String(req.query.refresh || '') === '1';
-  const repaired = await repairPaidThroughSubscriptions(refresh);
-  if (repaired) await cacheDel(MEMBERS_CACHE_KEY);
   if (!refresh) {
-    const cached = await cacheGet<{ joined: unknown[]; unsigned: unknown[] }>(MEMBERS_CACHE_KEY);
+    const cached = await cacheGet<MembersCache>(MEMBERS_CACHE_KEY);
     if (cached) {
       res.json(cached);
-      void syncRecentStripeSubscriptionsInBackground().then(() => cacheDel(MEMBERS_CACHE_KEY));
+      scheduleMembersRefresh();
       return;
     }
   }
 
-  try {
-    await reconcilePaidPixSessions();
-  } catch (error) {
-    console.error('Falha ao reconciliar PIX pagos:', error);
-  }
-
+  const generation = refresh ? ++cacheGeneration : cacheGeneration;
+  let cacheThisResponse = true;
   if (refresh) {
+    const pending = Promise.all([
+      repairPaidThroughSubscriptions(true).catch((error: unknown) => {
+        console.error('Falha ao reparar períodos pagos:', error);
+      }),
+      reconcilePaidPixSessions().catch((error: unknown) => {
+        console.error('Falha ao reconciliar PIX pagos:', error);
+      }),
+      syncRecentStripeSubscriptions().catch((error: unknown) => {
+        console.error('Sincronização Stripe no atualizar:', error);
+      }),
+    ]);
+    const budget = rejectAfter(REFRESH_SYNC_BUDGET_MS, 'stripe-sync-timeout');
+    let syncFinished = false;
     try {
       await Promise.race([
-        syncRecentStripeSubscriptions(),
-        new Promise((_, reject) => { setTimeout(() => reject(new Error('stripe-sync-timeout')), 4000); }),
+        pending.then(() => { syncFinished = true; }),
+        budget.promise,
       ]);
     } catch (error) {
       console.error('Sincronização Stripe no atualizar:', error);
+    } finally {
+      budget.cancel();
     }
-    await cacheDel(MEMBERS_CACHE_KEY);
+    if (syncFinished) deskRefreshAt = Date.now();
+    else {
+      cacheThisResponse = false;
+      void pending.then(() => rebuildMembersCache(generation));
+    }
   }
 
   const payload = await listMembers(refresh);
   res.json(payload);
-  await cacheSet(MEMBERS_CACHE_KEY, payload, MEMBERS_CACHE_TTL);
-  if (!refresh) {
-    void syncRecentStripeSubscriptionsInBackground().then(() => cacheDel(MEMBERS_CACHE_KEY));
-  }
+  if (cacheThisResponse) await storeMembersCache(generation, payload);
+  if (!refresh) scheduleMembersRefresh();
 });
 
 atendimentoRouter.post('/members/:id/cashback-use', async (req, res) => {
@@ -270,7 +402,7 @@ atendimentoRouter.post('/members/:id/cashback-use', async (req, res) => {
   user.launchCashbackUsedAt = new Date();
   user.launchCashbackUsedById = req.auth?.sub ?? null;
   await userRepo.save(user);
-  await cacheDel(MEMBERS_CACHE_KEY);
+  await invalidateMembersCache();
   await audit({
     actorUserId: req.auth?.sub ?? null,
     action: 'LAUNCH_CASHBACK_USED',
