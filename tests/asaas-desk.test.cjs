@@ -173,6 +173,63 @@ test('a store order is not shown as an Asaas club plan', () => {
   assert.equal(match, null);
 });
 
+test('a club plan on the person name still shows when the CNPJ only has a store order', () => {
+  const data = snapshot({
+    customers: [
+      { id: 'cus_cnpj', name: '64.962.199 MARIA EDENIR BERRI FRANKENBERGER', email: 'loja@example.com', cpfCnpj: '64.962.199/0001-11' },
+      { id: 'cus_cpf', name: 'Maria Edenir Berri Frankenberger', email: 'pessoa@example.com', cpfCnpj: '767.484.139-15' },
+    ],
+    subscriptions: [{
+      id: 'sub_basic',
+      customer: 'cus_cpf',
+      value: 149.97,
+      cycle: 'MONTHLY',
+      status: 'ACTIVE',
+      billingType: 'CREDIT_CARD',
+      description: 'Assinatura do Plano Basic - Club de Vantagens Empresariais',
+      dateCreated: '2026-11-10',
+      nextDueDate: '2026-12-10',
+      deleted: false,
+    }],
+    payments: [
+      {
+        id: 'pay_store',
+        customer: 'cus_cnpj',
+        value: 1813.38,
+        status: 'RECEIVED',
+        billingType: 'PIX',
+        description: 'Referente Pedido 98308.',
+        paymentDate: '2026-12-08',
+        dueDate: '2026-12-13',
+      },
+      {
+        id: 'pay_basic',
+        customer: 'cus_cpf',
+        subscription: 'sub_basic',
+        value: 149.97,
+        status: 'CONFIRMED',
+        billingType: 'CREDIT_CARD',
+        paymentDate: null,
+        clientPaymentDate: '2026-11-10',
+        dueDate: '2026-11-10',
+      },
+    ],
+  });
+  const match = asaasDeskForMember(indexAsaasCustomers(data), {
+    email: 'icafrank@gmail.com',
+    document: '64962199000111',
+    name: 'Luiz Ambrosio Frankenberger',
+    companyName: 'MARIA EDENIR BERRI FRANKENBERGER',
+  }, new Date('2026-12-08T15:00:00.000Z'));
+  assert.equal(match.signed, true);
+  assert.equal(match.active, true);
+  assert.equal(match.status, 'ACTIVE');
+  assert.equal(match.plan.name, 'Plano Basic');
+  assert.equal(match.plan.monthlyPriceCents, 14997);
+  assert.equal(match.paymentMethod.type, 'CREDIT_CARD');
+  assert.match(match.validUntil, /^2026-12-10/);
+});
+
 test('a store order does not replace the club plan on the same Asaas customer', () => {
   const data = snapshot();
   data.subscriptions.push({

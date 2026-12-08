@@ -116,13 +116,22 @@ export function indexAsaasCustomers(snapshot: AsaasSnapshot): AsaasDeskIndex {
   return { byEmail, byDocument, byName, subscriptions, payments };
 }
 
+function hasClubActivity(index: AsaasDeskIndex, customerId: string) {
+  const subscriptions = index.subscriptions.get(customerId) ?? [];
+  if (subscriptions.some((subscription) => !subscription.deleted && !isStoreOrder(subscription.description))) return true;
+  const payments = index.payments.get(customerId) ?? [];
+  return payments.some((payment) => !payment.deleted && !isStoreOrder(payment.description));
+}
+
 function uniqueCustomers(index: AsaasDeskIndex, identity: { email?: string | null; document?: string | null; name?: string | null; companyName?: string | null }) {
   const found = new Map<string, AsaasCustomer>();
   const email = emailKey(identity.email);
   const document = digits(identity.document);
   for (const customer of email ? index.byEmail.get(email) ?? [] : []) found.set(customer.id, customer);
   for (const customer of document.length >= 11 ? index.byDocument.get(document) ?? [] : []) found.set(customer.id, customer);
-  if (found.size === 0) {
+  // O CNPJ da loja pode achar só o cliente dos pedidos. A assinatura do Club
+  // fica em outro cadastro Asaas, no nome da empresa.
+  if (![...found.values()].some((customer) => hasClubActivity(index, customer.id))) {
     for (const label of [identity.companyName, identity.name]) {
       const named = index.byName.get(normalizeLabel(label));
       if (named) found.set(named.id, named);
