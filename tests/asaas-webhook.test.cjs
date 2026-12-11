@@ -185,4 +185,42 @@ test('asaas webhook activates a paid club PIX and ignores repeats', async () => 
     Object.assign(env.asaas, before);
   }
 });
+
+test('asaas webhook confirms a Tironi Tech payment-link PIX and ignores other links', async () => {
+  const before = { ...env.asaas };
+  env.asaas.webhookToken = 'token-xnamai-webhook-000000000000';
+  let confirmed = 0;
+  try {
+    const linked = await processAsaasWebhook(
+      env.asaas.webhookToken,
+      envelope('PAYMENT_RECEIVED', {
+        ...documentedPayment,
+        id: 'pay_tironi_link',
+        billingType: 'PIX',
+        paymentLink: 'abss5rfg4vf41yac',
+        externalReference: null,
+      }, 'evt_tironi_link'),
+      async () => { throw new Error('QR PIX não deveria ser usado'); },
+      async (paymentId) => {
+        confirmed += 1;
+        assert.equal(paymentId, 'pay_tironi_link');
+        return { applied: true };
+      },
+    );
+    assert.equal(linked.status, 200);
+    assert.equal(linked.body.applied, true);
+    assert.equal(confirmed, 1);
+
+    const other = await processAsaasWebhook(
+      env.asaas.webhookToken,
+      envelope('PAYMENT_RECEIVED', documentedPayment, 'evt_other_link'),
+      async () => { throw new Error('QR PIX não deveria ser usado'); },
+      async () => { throw new Error('outro link não deveria consultar a Tironi Tech'); },
+    );
+    assert.equal(other.status, 200);
+    assert.equal(other.body.ignored, 'not_club_pix');
+  } finally {
+    Object.assign(env.asaas, before);
+  }
+});
 });

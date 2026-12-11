@@ -7,7 +7,9 @@ import { Subscription, SubscriptionStatus } from '../entities/Subscription';
 import { Invoice } from '../entities/Invoice';
 import { PaymentMethod } from '../entities/PaymentMethod';
 import { membershipAccess, pickPrimarySubscription } from '../services/membership-access';
+import { reconcileTironiTechPixLinks } from '../services/asaas-pix';
 import { reconcileUserPixPayments, syncStripeInvoices } from '../services/stripe-billing';
+import { noteMembersChanged } from './atendimento';
 
 export const customerRouter = Router();
 customerRouter.use(requireAuth);
@@ -17,6 +19,12 @@ customerRouter.get('/dashboard', async (req, res) => {
     await reconcileUserPixPayments(req.auth!.sub);
   } catch (error) {
     console.error('Falha ao reconciliar PIX do cliente:', error);
+  }
+  try {
+    const confirmed = await reconcileTironiTechPixLinks();
+    if (confirmed > 0) await noteMembersChanged();
+  } catch (error) {
+    console.error('Falha ao confirmar PIX da Tironi Tech:', error);
   }
   const subscriptions = await AppDataSource.getRepository(Subscription).find({
     where: { user: { id: req.auth!.sub } },

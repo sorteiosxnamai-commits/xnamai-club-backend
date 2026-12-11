@@ -14,6 +14,18 @@ const tironiTechPixUrl = {
   PRIORITY: 'https://www.asaas.com/000/c/c63rxqscnk2q6q6n',
 };
 
+/** Payment link that collects the Sócio Xnamai PIX on the Tironi Tech account. */
+export const TIRONI_TECH_PIX_LINK = {
+  LAUNCH: 'abss5rfg4vf41yac',
+} as const;
+
+export function tironiPixPlan(paymentLink?: string | null): 'LAUNCH' | null {
+  if (!paymentLink) return null;
+  return paymentLink === TIRONI_TECH_PIX_LINK.LAUNCH || paymentLink.endsWith(`/${TIRONI_TECH_PIX_LINK.LAUNCH}`)
+    ? 'LAUNCH'
+    : null;
+}
+
 /** PIX stays on the XNaMai Asaas account. Tironi Tech is not used for checkout. */
 export function pixTironiTechAsaas() {
   return false;

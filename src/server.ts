@@ -11,7 +11,8 @@ import { plansRouter } from './routes/plans';
 import { subscriptionsRouter } from './routes/subscriptions';
 import { customerRouter } from './routes/customer';
 import { adminRouter } from './routes/admin';
-import { atendimentoRouter } from './routes/atendimento';
+import { atendimentoRouter, noteMembersChanged } from './routes/atendimento';
+import { reconcileTironiTechPixLinks } from './services/asaas-pix';
 import { webhooksRouter, stripeWebhookHandler } from './routes/webhooks';
 import { contentRouter, contentAdminRouter } from './routes/content';
 
@@ -125,6 +126,15 @@ async function bootstrap() {
   } catch (error) {
     console.error('Stripe: falha ao registrar webhook (API continua no ar).', error);
   }
+  const confirmTironiPix = () => {
+    void reconcileTironiTechPixLinks().then(async (confirmed) => {
+      if (confirmed > 0) await noteMembersChanged();
+    }).catch((error: unknown) => {
+      console.error('Falha ao confirmar PIX da Tironi Tech:', error);
+    });
+  };
+  confirmTironiPix();
+  setInterval(confirmTironiPix, 60_000);
 }
 
 if (require.main === module) {

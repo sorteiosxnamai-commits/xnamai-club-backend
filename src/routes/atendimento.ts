@@ -12,6 +12,7 @@ import { cacheDel, cacheGet, cacheSet } from '../services/cache';
 import { membershipAccess, pickPrimarySubscription } from '../services/membership-access';
 import { loadAsaasSnapshot } from '../services/asaas-billing';
 import { asaasDeskForMember, attachAsaasDesk, indexAsaasCustomers, type AsaasDeskIndex } from '../services/asaas-desk';
+import { reconcileTironiTechPixLinks } from '../services/asaas-pix';
 import { reconcilePaidPixSessions, repairPaidThroughSubscriptions, syncRecentStripeSubscriptions, syncRecentStripeSubscriptionsInBackground } from '../services/stripe-billing';
 import { loadStripeSubscriptions } from '../services/stripe-mrr';
 import { applyStripeDesk, indexStripeSubscriptions, stripeDeskForMember, type StripeDeskIndex, type StripeDeskSource } from '../services/stripe-desk';
@@ -330,6 +331,11 @@ function scheduleMembersRefresh() {
         console.error('Falha ao reparar períodos pagos:', error);
       }
       await syncRecentStripeSubscriptionsInBackground();
+      try {
+        await reconcileTironiTechPixLinks();
+      } catch (error) {
+        console.error('Falha ao confirmar PIX da Tironi Tech:', error);
+      }
       if (generation !== cacheGeneration) return;
       await rebuildMembersCache(generation);
       if (generation === cacheGeneration) deskRefreshAt = Date.now();
@@ -341,7 +347,7 @@ function scheduleMembersRefresh() {
   })();
 }
 
-function invalidateMembersCache() {
+export function noteMembersChanged() {
   cacheGeneration += 1;
   return cacheDel(MEMBERS_CACHE_KEY);
 }
@@ -425,7 +431,7 @@ atendimentoRouter.post('/members/:id/cashback-use', async (req, res) => {
   user.launchCashbackUsedAt = new Date();
   user.launchCashbackUsedById = req.auth?.sub ?? null;
   await userRepo.save(user);
-  await invalidateMembersCache();
+  await noteMembersChanged();
   await audit({
     actorUserId: req.auth?.sub ?? null,
     action: 'LAUNCH_CASHBACK_USED',

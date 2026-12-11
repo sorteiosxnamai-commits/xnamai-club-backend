@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'crypto';
 import { env } from '../config/env';
-import { confirmAsaasPixPayment, parsePixReference } from './asaas-pix';
+import { confirmAsaasPixPayment, confirmTironiLinkPayment, parsePixReference } from './asaas-pix';
+import { tironiPixPlan } from '../config/club-pricing';
 
 /** Eventos em que o saldo da cobrança já foi pago, no vocabulário da Asaas. */
 const PAID_EVENTS = new Set([
@@ -18,6 +19,7 @@ export type AsaasWebhookPayment = {
   billingType: string | null;
   status: string | null;
   externalReference: string | null;
+  paymentLink: string | null;
   value: number | null;
 };
 
@@ -31,6 +33,7 @@ export type AsaasWebhookEvent = {
 };
 
 type ConfirmPix = (userId: string, paymentId: string) => Promise<{ paid: boolean; status?: string | null }>;
+type ConfirmLink = (paymentId: string) => Promise<{ applied: boolean; reason?: string }>;
 
 export type AsaasWebhookResult = {
   status: number;
@@ -116,6 +119,7 @@ function paymentFrom(value: unknown): AsaasWebhookPayment | null {
     billingType: text(payment.billingType),
     status: text(payment.status),
     externalReference: text(payment.externalReference),
+    paymentLink: text(payment.paymentLink),
     value: typeof payment.value === 'number' && Number.isFinite(payment.value) ? payment.value : null,
   };
 }
@@ -140,6 +144,7 @@ export async function processAsaasWebhook(
   accessToken: string | string[] | undefined,
   body: unknown,
   confirm: ConfirmPix = confirmAsaasPixPayment,
+  confirmLink: ConfirmLink = confirmTironiLinkPayment,
 ): Promise<AsaasWebhookResult> {
   if (webhookTokens().length === 0) {
     return { status: 503, body: { message: 'Webhook Asaas sem token configurado.' } };
@@ -156,14 +161,22 @@ export async function processAsaasWebhook(
   const paidEvent = PAID_EVENTS.has(event.event);
   const status = event.payment?.status;
   const paidStatus = !status || PAID_STATUSES.has(status);
-  if (!paidEvent || !reference || !event.payment || !paidStatus) {
+  if (!paidEvent || !event.payment || !paidStatus) {
     remember(event.id);
-    const ignored = paidEvent && reference && !paidStatus
-      ? 'status_mismatch'
-      : paidEvent && event.payment && !reference
-        ? 'not_club_pix'
-        : 'event_ignored';
+    const ignored = paidEvent && reference && !paidStatus ? 'status_mismatch' : 'event_ignored';
     return { status: 200, body: { received: true, ignored } };
+  }
+
+  if (!reference) {
+    if (tironiPixPlan(event.payment.paymentLink)) {
+      const linked = await confirmLink(event.payment.id);
+      if (!linked.applied && linked.reason === 'retry') throw new Error('PIX da Tironi Tech ainda não confirmado.');
+      remember(event.id);
+      if (linked.applied) return { status: 200, body: { received: true, applied: true } };
+      return { status: 200, body: { received: true, ignored: linked.reason ?? 'not_club_pix' } };
+    }
+    remember(event.id);
+    return { status: 200, body: { received: true, ignored: 'not_club_pix' } };
   }
 
   try {
