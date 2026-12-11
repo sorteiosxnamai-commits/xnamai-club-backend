@@ -11,6 +11,7 @@ import { pickPrimarySubscription } from '../services/membership-access';
 import { syncAllStripeInvoices } from '../services/stripe-billing';
 import { buildRevenueForecast } from '../services/revenue-forecast';
 import { loadStripeMrrTimeline, loadStripeReceivedCents, loadStripeSubscriptions, oneTimeCents, stripeReceivedCents } from '../services/stripe-mrr';
+import { indexStripeSubscriptions, stripeDeskForMember, type StripeDeskSource } from '../services/stripe-desk';
 import {
   asaasCreatedCount,
   asaasMrrTimeline,
@@ -298,17 +299,44 @@ adminRouter.get('/customers', async (_req, res) => {
     take: 100,
     relations: ['subscriptions', 'subscriptions.plan'],
   });
+  const [plans, stripeRows] = await Promise.all([
+    AppDataSource.getRepository(Plan).find(),
+    loadStripeSubscriptions().catch((error: unknown) => {
+      console.error('Falha ao consultar assinaturas na Stripe:', error);
+      return null;
+    }),
+  ]);
+  const stripeIndex = stripeRows ? indexStripeSubscriptions(stripeRows as StripeDeskSource[]) : null;
   res.json(users.map((user) => {
     const latest = pickPrimarySubscription(user.subscriptions ?? []);
+    const local = latest
+      ? {
+          id: latest.id,
+          status: latest.status,
+          currentPeriodEnd: latest.currentPeriodEnd,
+          plan: planSummary(latest.plan),
+          active: latest.status === SubscriptionStatus.ACTIVE,
+        }
+      : null;
+    const remote = stripeIndex
+      ? stripeDeskForMember(stripeIndex, {
+        id: user.id,
+        email: user.email,
+        stripeCustomerId: user.stripeCustomerId,
+      }, plans)
+      : null;
+    const subscription = !local || local.status === SubscriptionStatus.PENDING || (!local.active && remote?.subscription.active)
+      ? remote?.subscription ?? local
+      : local;
     return {
       ...customerSummary(user),
       createdAt: user.createdAt,
-      subscription: latest
+      subscription: subscription
         ? {
-            id: latest.id,
-            status: latest.status,
-            currentPeriodEnd: latest.currentPeriodEnd,
-            plan: planSummary(latest.plan),
+            id: subscription.id,
+            status: subscription.status,
+            currentPeriodEnd: subscription.currentPeriodEnd,
+            plan: subscription.plan,
           }
         : null,
     };

@@ -162,32 +162,53 @@ export async function loadStripeReceivedCents(start: Date, end: Date) {
 }
 
 let cached: { at: number; rows: Stripe.Subscription[] } | null = null;
+let inflight: Promise<Stripe.Subscription[] | null> | null = null;
 
-async function listSubscriptions() {
-  if (!stripe) return null;
-  if (cached && Date.now() - cached.at < 60_000) return cached.rows;
+const DESK_STATUSES = ['active', 'trialing', 'past_due', 'unpaid', 'paused', 'canceled'] as const;
+
+async function listByStatus(status: typeof DESK_STATUSES[number]) {
+  if (!stripe) return [];
   const rows: Stripe.Subscription[] = [];
   let startingAfter: string | undefined;
   while (rows.length < 2000) {
     const page = await stripe.subscriptions.list({
       limit: 100,
-      status: 'all',
+      status,
       ...(startingAfter ? { starting_after: startingAfter } : {}),
+      expand: ['data.customer', 'data.default_payment_method'],
     });
     rows.push(...page.data);
     if (!page.has_more || page.data.length === 0) break;
     startingAfter = page.data[page.data.length - 1]?.id;
   }
-  cached = { at: Date.now(), rows };
   return rows;
 }
 
-export async function loadStripeSubscriptions() {
-  return listSubscriptions();
+async function fetchSubscriptions() {
+  if (!stripe) return null;
+  const groups = await Promise.all(DESK_STATUSES.map((status) => listByStatus(status)));
+  const byId = new Map<string, Stripe.Subscription>();
+  for (const row of groups.flat()) byId.set(row.id, row);
+  return [...byId.values()];
+}
+
+export async function loadStripeSubscriptions(force = false) {
+  if (!stripe) return null;
+  if (!force && cached && Date.now() - cached.at < 60_000) return cached.rows;
+  if (!force && inflight) return inflight;
+  inflight = fetchSubscriptions()
+    .then((rows) => {
+      if (rows) cached = { at: Date.now(), rows };
+      return rows;
+    })
+    .finally(() => {
+      inflight = null;
+    });
+  return inflight;
 }
 
 export async function loadStripeMrrTimeline(points: Array<{ at: Date }>) {
-  const rows = await listSubscriptions();
+  const rows = await loadStripeSubscriptions();
   if (!rows) return null;
   const now = new Date();
   const current = mrrAt(rows, now, now);

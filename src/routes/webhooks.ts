@@ -2,12 +2,9 @@ import { Request, Response, Router } from 'express';
 import Stripe from 'stripe';
 import { env } from '../config/env';
 import { requireStripe } from '../config/stripe';
-import { AppDataSource } from '../config/data-source';
-import { Plan } from '../entities/Plan';
-import { User } from '../entities/User';
 import { applyStripeInvoice } from '../routes/subscriptions';
 import { processAsaasWebhook } from '../services/asaas-webhook';
-import { applySetupPaymentMethod, enforceSingleActiveStripeSubscription, fulfillPaidPixCheckout, PIX_MONTH_PURPOSE, upsertLocalSubscription } from '../services/stripe-billing';
+import { applySetupPaymentMethod, enforceSingleActiveStripeSubscription, fulfillPaidPixCheckout, PIX_MONTH_PURPOSE, upsertStripeSubscriptionEvent } from '../services/stripe-billing';
 
 export const webhooksRouter = Router();
 
@@ -53,30 +50,25 @@ export async function stripeWebhookHandler(req: Request, res: Response) {
       if (session.mode === 'payment' && session.id) {
         await fulfillPaidPixCheckout(session.id);
       }
-      if (session.mode === 'subscription' && session.subscription && session.metadata?.userId && session.metadata?.planId) {
-        const user = await AppDataSource.getRepository(User).findOne({ where: { id: session.metadata.userId } });
-        const plan = await AppDataSource.getRepository(Plan).findOne({ where: { id: session.metadata.planId } });
-        if (user && plan) {
-          const created = await stripe.subscriptions.retrieve(String(session.subscription), {
-            expand: ['default_payment_method', 'latest_invoice'],
-          });
-          const stripeSubscription = await enforceSingleActiveStripeSubscription(created);
-          await upsertLocalSubscription({ user, plan, stripeSubscription });
+      if (session.mode === 'subscription' && session.subscription) {
+        const created = await stripe.subscriptions.retrieve(String(session.subscription), {
+          expand: ['default_payment_method', 'latest_invoice', 'customer'],
+        });
+        if (!created.metadata?.userId && session.metadata?.userId) {
+          created.metadata = {
+            ...created.metadata,
+            userId: session.metadata.userId,
+            planId: session.metadata.planId || created.metadata?.planId || '',
+          };
         }
+        const stripeSubscription = await enforceSingleActiveStripeSubscription(created);
+        await upsertStripeSubscriptionEvent(stripeSubscription);
       }
     }
 
     if (event.type === 'customer.subscription.created' || event.type === 'customer.subscription.updated' || event.type === 'customer.subscription.deleted') {
       const stripeSubscription = event.data.object as Stripe.Subscription;
-      const userId = stripeSubscription.metadata?.userId;
-      const planId = stripeSubscription.metadata?.planId;
-      if (userId && planId) {
-        const user = await AppDataSource.getRepository(User).findOne({ where: { id: userId } });
-        const plan = await AppDataSource.getRepository(Plan).findOne({ where: { id: planId } });
-        if (user && plan) {
-          await upsertLocalSubscription({ user, plan, stripeSubscription });
-        }
-      }
+      await upsertStripeSubscriptionEvent(stripeSubscription);
     }
 
     if (event.type === 'payment_intent.succeeded') {

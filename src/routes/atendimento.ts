@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { AppDataSource } from '../config/data-source';
 import { LAUNCH_CASHBACK_CUTOFF } from '../config/business-rules';
+import { Plan } from '../entities/Plan';
 import { User, UserRole } from '../entities/User';
 import { SubscriptionStatus } from '../entities/Subscription';
 import { Invoice, InvoiceStatus } from '../entities/Invoice';
@@ -12,8 +13,10 @@ import { membershipAccess, pickPrimarySubscription } from '../services/membershi
 import { loadAsaasSnapshot } from '../services/asaas-billing';
 import { asaasDeskForMember, attachAsaasDesk, indexAsaasCustomers, type AsaasDeskIndex } from '../services/asaas-desk';
 import { reconcilePaidPixSessions, repairPaidThroughSubscriptions, syncRecentStripeSubscriptions, syncRecentStripeSubscriptionsInBackground } from '../services/stripe-billing';
+import { loadStripeSubscriptions } from '../services/stripe-mrr';
+import { applyStripeDesk, indexStripeSubscriptions, stripeDeskForMember, type StripeDeskIndex, type StripeDeskSource } from '../services/stripe-desk';
 
-const MEMBERS_CACHE_KEY = 'atendimento:members:v12';
+const MEMBERS_CACHE_KEY = 'atendimento:members:v13';
 const MEMBERS_CACHE_TTL = 5 * 60;
 const DESK_REFRESH_INTERVAL_MS = 60_000;
 const REFRESH_SYNC_BUDGET_MS = 4000;
@@ -225,7 +228,16 @@ async function attachPaymentMethods(users: User[]) {
 }
 
 async function listMembers(forceAsaas = false) {
+  let stripeReady = true;
   const asaasPromise = loadAsaasSnapshot(forceAsaas).then((snapshot) => snapshot ? indexAsaasCustomers(snapshot) : null);
+  const stripePromise = loadStripeSubscriptions(forceAsaas)
+    .then((rows) => (rows ? indexStripeSubscriptions(rows as StripeDeskSource[]) : null))
+    .catch((error: unknown) => {
+      stripeReady = false;
+      console.error('Falha ao consultar assinaturas na Stripe:', error);
+      return null as StripeDeskIndex | null;
+    });
+  const plansPromise = AppDataSource.getRepository(Plan).find();
   const boletoPromise = boletoCustomerIds().catch((error: unknown) => {
     console.error('Falha ao identificar pagamentos por boleto:', error);
     return new Set<string>();
@@ -244,9 +256,11 @@ async function listMembers(forceAsaas = false) {
     for (const subscription of user.subscriptions ?? []) subscription.invoices = [];
   }
 
-  const [asaasIndex, boletoIds] = await Promise.all([
+  const [asaasIndex, boletoIds, stripeIndex, plans] = await Promise.all([
     asaasPromise,
     boletoPromise,
+    stripePromise,
+    plansPromise,
     attachPaidInvoices(users),
     attachPaymentMethods(users),
   ]);
@@ -255,8 +269,15 @@ async function listMembers(forceAsaas = false) {
   const unsigned = [];
   for (const user of users) {
     const match = asaasIndex ? asaasDeskForMember(asaasIndex, memberIdentity(user)) : null;
-    const member = attachAsaasDesk(serializeMember(user, boletoIds), match);
-    if (hasSigned(user) || match?.signed) joined.push(member);
+    const stripeMatch = stripeIndex
+      ? stripeDeskForMember(stripeIndex, {
+        id: user.id,
+        email: user.email,
+        stripeCustomerId: user.stripeCustomerId,
+      }, plans)
+      : null;
+    const member = applyStripeDesk(attachAsaasDesk(serializeMember(user, boletoIds), match), stripeMatch);
+    if (hasSigned(user) || match?.signed || stripeMatch?.signed) joined.push(member);
     else unsigned.push(member);
   }
 
@@ -269,7 +290,7 @@ async function listMembers(forceAsaas = false) {
     return +new Date(bTime) - +new Date(aTime);
   });
 
-  return { joined, unsigned };
+  return { joined, unsigned, stripeReady };
 }
 
 function rejectAfter(ms: number, message: string) {
@@ -289,7 +310,8 @@ async function rebuildMembersCache(generation: number) {
   if (generation !== cacheGeneration) return;
   try {
     const payload = await listMembers(false);
-    await storeMembersCache(generation, payload);
+    if (!payload.stripeReady) return;
+    await storeMembersCache(generation, { joined: payload.joined, unsigned: payload.unsigned });
   } catch (error) {
     console.error('Falha ao atualizar o cache do atendimento:', error);
   }
@@ -368,9 +390,10 @@ atendimentoRouter.get('/members', async (req, res) => {
     }
   }
 
-  const payload = await listMembers(refresh);
+  const listed = await listMembers(refresh);
+  const payload = { joined: listed.joined, unsigned: listed.unsigned };
   res.json(payload);
-  if (cacheThisResponse) await storeMembersCache(generation, payload);
+  if (cacheThisResponse && listed.stripeReady) await storeMembersCache(generation, payload);
   if (!refresh) scheduleMembersRefresh();
 });
 

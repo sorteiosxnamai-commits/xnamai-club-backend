@@ -10,6 +10,7 @@ import { PaymentMethod, PaymentMethodType } from '../entities/PaymentMethod';
 import { audit } from './audit';
 import { clubOffer } from '../config/club-pricing';
 import { reservePrioritySeat, releasePrioritySeat } from './priority-capacity';
+import { stripeCustomerDetails, type StripeDeskSource } from './stripe-desk';
 
 function billingPeriod(subscription: Stripe.Subscription) {
   const item = subscription.items?.data?.[0];
@@ -437,43 +438,111 @@ async function mapPool<T>(items: T[], concurrency: number, worker: (item: T) => 
 let stripeSyncRunning = false;
 let stripeSyncAt = 0;
 
+async function rememberStripeCustomer(user: User, customerId?: string) {
+  if (!customerId || user.stripeCustomerId) return user;
+  user.stripeCustomerId = customerId;
+  await AppDataSource.getRepository(User).save(user);
+  return user;
+}
+
+export async function findClubUserForStripeSubscription(
+  stripeSubscription: Stripe.Subscription,
+  hint?: { customerId?: string; email?: string; userId?: string },
+) {
+  const userRepo = AppDataSource.getRepository(User);
+  const details = stripeCustomerDetails(stripeSubscription as StripeDeskSource);
+  const customerId = hint?.customerId || details.customerId;
+  const email = (hint?.email || details.email || '').trim().toLowerCase();
+  const userId = hint?.userId || details.userIds[0] || '';
+
+  if (userId) {
+    const byId = await userRepo.findOne({ where: { id: userId } });
+    if (byId) return rememberStripeCustomer(byId, customerId);
+  }
+  if (customerId) {
+    const byCustomer = await userRepo.findOne({ where: { stripeCustomerId: customerId } });
+    if (byCustomer) return byCustomer;
+  }
+  if (email) {
+    const byEmail = await userRepo.createQueryBuilder('user')
+      .where('LOWER(user.email) = :email', { email })
+      .getOne();
+    if (byEmail) return rememberStripeCustomer(byEmail, customerId);
+  }
+  if (!customerId || !stripe) return null;
+
+  try {
+    const customer = await stripe.customers.retrieve(customerId);
+    if ('deleted' in customer && customer.deleted) return null;
+    const customerEmail = customer.email?.trim().toLowerCase() || '';
+    if (customerEmail && customerEmail !== email) {
+      const byEmail = await userRepo.createQueryBuilder('user')
+        .where('LOWER(user.email) = :email', { email: customerEmail })
+        .getOne();
+      if (byEmail) return rememberStripeCustomer(byEmail, customerId);
+    }
+    const metaUser = customer.metadata?.userId || '';
+    if (metaUser && metaUser !== userId) {
+      const byMeta = await userRepo.findOne({ where: { id: metaUser } });
+      if (byMeta) return rememberStripeCustomer(byMeta, customerId);
+    }
+  } catch (error) {
+    console.error(`Falha ao consultar cliente Stripe ${customerId}:`, error);
+  }
+  return null;
+}
+
+async function planForStripeSubscription(stripeSubscription: Stripe.Subscription) {
+  const planRepo = AppDataSource.getRepository(Plan);
+  const priceId = stripeSubscription.items?.data?.[0]?.price?.id;
+  const planId = stripeSubscription.metadata?.planId;
+  if (planId) {
+    const byId = await planRepo.findOne({ where: { id: planId } });
+    if (byId) return byId;
+  }
+  if (priceId) {
+    const byPrice = await planRepo.findOne({ where: { stripePriceId: priceId } });
+    if (byPrice) return byPrice;
+  }
+  return planRepo.findOne({ where: { code: 'LAUNCH' } });
+}
+
+export async function upsertStripeSubscriptionEvent(stripeSubscription: Stripe.Subscription) {
+  const user = await findClubUserForStripeSubscription(stripeSubscription);
+  if (!user) return null;
+  const plan = await planForStripeSubscription(stripeSubscription);
+  if (!plan) return null;
+  return upsertLocalSubscription({ user, plan, stripeSubscription });
+}
+
 export async function syncRecentStripeSubscriptions(limit = 40) {
   const client = stripe;
   if (!client) return;
 
-  const userRepo = AppDataSource.getRepository(User);
-  const planRepo = AppDataSource.getRepository(Plan);
-  const launchPlan = await planRepo.findOne({ where: { code: 'LAUNCH' } });
   const dedupedCustomers = new Set<string>();
 
   async function upsert(stripeSubscription: Stripe.Subscription) {
-    const customerId = typeof stripeSubscription.customer === 'string'
-      ? stripeSubscription.customer
-      : stripeSubscription.customer?.id;
+    const hinted = stripeCustomerDetails(stripeSubscription as StripeDeskSource);
+    const customerId = hinted.customerId;
     let kept = stripeSubscription;
     if (customerId && !dedupedCustomers.has(customerId)) {
       dedupedCustomers.add(customerId);
       kept = await enforceSingleActiveStripeSubscription(stripeSubscription);
     } else if (customerId && stripeSubscription.status === 'active') {
       const stillActive = await requireStripe().subscriptions.retrieve(stripeSubscription.id, {
-        expand: ['default_payment_method', 'latest_invoice'],
+        expand: ['default_payment_method', 'latest_invoice', 'customer'],
       });
       if (stillActive.status !== 'active') return;
       kept = stillActive;
     }
-    const user = kept.metadata?.userId
-      ? await userRepo.findOne({ where: { id: kept.metadata.userId } })
-      : customerId
-        ? await userRepo.findOne({ where: { stripeCustomerId: customerId } })
-        : null;
+    const user = await findClubUserForStripeSubscription(kept, {
+      customerId,
+      email: hinted.email,
+      userId: hinted.userIds[0] || '',
+    });
     if (!user) return;
 
-    const priceId = kept.items.data[0]?.price?.id;
-    const plan = (kept.metadata?.planId
-      ? await planRepo.findOne({ where: { id: kept.metadata.planId } })
-      : null)
-      ?? (priceId ? await planRepo.findOne({ where: { stripePriceId: priceId } }) : null)
-      ?? launchPlan;
+    const plan = await planForStripeSubscription(kept);
     if (!plan) return;
 
     await upsertLocalSubscription({ user, plan, stripeSubscription: kept });
@@ -481,12 +550,12 @@ export async function syncRecentStripeSubscriptions(limit = 40) {
 
   const collected: Stripe.Subscription[] = [];
   let startingAfter: string | undefined;
-  while (collected.length < 500) {
+  while (collected.length < 2000) {
     const page = await client.subscriptions.list({
       limit: 100,
       status: 'active',
       ...(startingAfter ? { starting_after: startingAfter } : {}),
-      expand: ['data.default_payment_method', 'data.latest_invoice'],
+      expand: ['data.customer', 'data.default_payment_method', 'data.latest_invoice'],
     });
     collected.push(...page.data);
     if (!page.has_more || page.data.length === 0) break;
@@ -509,7 +578,7 @@ export async function syncRecentStripeSubscriptions(limit = 40) {
   await mapPool(missing, 4, async (session) => {
     try {
       const stripeSubscription = await client.subscriptions.retrieve(String(session.subscription), {
-        expand: ['default_payment_method', 'latest_invoice'],
+        expand: ['default_payment_method', 'latest_invoice', 'customer'],
       });
       if (!stripeSubscription.metadata?.userId && session.metadata?.userId) {
         stripeSubscription.metadata = {
