@@ -125,8 +125,9 @@ test('November received cash sums both Asaas charges and does not add MRR again'
     { id: 'pay_due_only', status: 'RECEIVED', dueDate: '2026-11-10', value: 199.99 },
     { id: 'pay_credit', status: 'RECEIVED', creditDate: '2026-11-12', dueDate: '2026-10-10', value: 100 },
   ], start, end);
-  assert.equal(received.cents, 39994);
-  assert.equal(received.ids.size, 3);
+  assert.equal(received.cents, 29994);
+  assert.equal(received.ids.size, 2);
+  assert.equal(received.ids.has('pay_credit'), false);
 });
 
 test('a store order is left out of Club cash and one-time revenue', () => {
@@ -151,6 +152,24 @@ test('a store order is left out of Club cash and one-time revenue', () => {
   }, now, start, end, now);
   assert.equal(oneTime, 0);
   assert.equal(asaasMrrAt(subscriptions, now, new Set()).cents, 14997);
+});
+
+test('account Pix and an unidentified receipt are left out of Club cash', () => {
+  const start = new Date('2026-12-01T03:00:00.000Z');
+  const end = new Date('2027-01-01T03:00:00.000Z');
+  const subscriptions = [subscription({ id: 'sub_basic', description: 'Assinatura do Plano Basic - Club de Vantagens Empresariais', value: 149.97 })];
+  const payments = [
+    { id: 'pay_basic', subscription: 'sub_basic', status: 'RECEIVED', paymentDate: '2026-12-10', value: 149.97, description: '(CARTÃO CRÉDITO) Assinatura do Plano Basic - Club de Vantagens Empresariais' },
+    { id: 'pay_pix', status: 'RECEIVED', paymentDate: '2026-12-17', value: 15000, description: 'Cobrança gerada automaticamente a partir de Pix recebido.' },
+    { id: 'pay_blank', status: 'RECEIVED', paymentDate: '2026-12-03', value: 12000, description: '' },
+    { id: 'pay_link', status: 'RECEIVED', paymentDate: '2026-12-04', value: 199.99, description: 'Plano Basic · PIX', externalReference: 'pix:11111111-1111-1111-1111-111111111111:LAUNCH:xnamai' },
+  ];
+  const received = asaasReceivedCents(payments, start, end, subscriptions);
+  assert.equal(received.cents, 14997 + 19999);
+  assert.equal(received.ids.has('pay_pix'), false);
+  assert.equal(received.ids.has('pay_blank'), false);
+  const oneTime = asaasOneTimeCents({ subscriptions, payments, customers: [] }, new Date('2026-12-17T15:00:00.000Z'), start, end);
+  assert.equal(oneTime, 19999);
 });
 
 test('a paid Asaas charge is one-time revenue when its contract is outside that month MRR', () => {

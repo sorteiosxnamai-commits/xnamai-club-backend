@@ -2,6 +2,7 @@ import {
   asaasCycleCents,
   asaasDateIso,
   asaasMonthlyCents,
+  isClubPayment,
   isStoreOrder,
   mapAsaasPaymentStatus,
   parseAsaasDate,
@@ -35,7 +36,7 @@ export type AsaasDeskMatch = {
 export type AsaasDeskIndex = {
   byEmail: Map<string, AsaasCustomer[]>;
   byDocument: Map<string, AsaasCustomer[]>;
-  byName: Map<string, AsaasCustomer | null>;
+  byName: Map<string, AsaasCustomer[]>;
   subscriptions: Map<string, AsaasSubscription[]>;
   payments: Map<string, AsaasPayment[]>;
 };
@@ -82,18 +83,18 @@ function normalizeLabel(value?: string | null) {
     .trim();
 }
 
-function claimName(map: Map<string, AsaasCustomer | null>, value: string | null | undefined, customer: AsaasCustomer) {
+function claimName(map: Map<string, AsaasCustomer[]>, value: string | null | undefined, customer: AsaasCustomer) {
   const key = normalizeLabel(value);
   if (key.length < 8) return;
   const current = map.get(key);
-  if (current === undefined) map.set(key, customer);
-  else if (current && current.id !== customer.id) map.set(key, null);
+  if (!current) map.set(key, [customer]);
+  else if (!current.some((row) => row.id === customer.id)) current.push(customer);
 }
 
 export function indexAsaasCustomers(snapshot: AsaasSnapshot): AsaasDeskIndex {
   const byEmail = new Map<string, AsaasCustomer[]>();
   const byDocument = new Map<string, AsaasCustomer[]>();
-  const byName = new Map<string, AsaasCustomer | null>();
+  const byName = new Map<string, AsaasCustomer[]>();
   for (const customer of snapshot.customers) {
     const emails = [customer.email, ...(customer.additionalEmails ?? '').split(',')];
     for (const email of emails) {
@@ -120,7 +121,15 @@ function hasClubActivity(index: AsaasDeskIndex, customerId: string) {
   const subscriptions = index.subscriptions.get(customerId) ?? [];
   if (subscriptions.some((subscription) => !subscription.deleted && !isStoreOrder(subscription.description))) return true;
   const payments = index.payments.get(customerId) ?? [];
-  return payments.some((payment) => !payment.deleted && !isStoreOrder(payment.description));
+  return payments.some((payment) => isClubPayment(payment));
+}
+
+/** Unique name, or the only namesake that has a Club charge when the name repeats. */
+function clubCustomerNamed(index: AsaasDeskIndex, label?: string | null) {
+  const named = index.byName.get(normalizeLabel(label)) ?? [];
+  if (named.length === 1) return named[0];
+  const club = named.filter((customer) => hasClubActivity(index, customer.id));
+  return club.length === 1 ? club[0] : null;
 }
 
 function uniqueCustomers(index: AsaasDeskIndex, identity: { email?: string | null; document?: string | null; name?: string | null; companyName?: string | null }) {
@@ -133,7 +142,7 @@ function uniqueCustomers(index: AsaasDeskIndex, identity: { email?: string | nul
   // fica em outro cadastro Asaas, no nome da empresa.
   if (![...found.values()].some((customer) => hasClubActivity(index, customer.id))) {
     for (const label of [identity.companyName, identity.name]) {
-      const named = index.byName.get(normalizeLabel(label));
+      const named = clubCustomerNamed(index, label);
       if (named) found.set(named.id, named);
     }
   }

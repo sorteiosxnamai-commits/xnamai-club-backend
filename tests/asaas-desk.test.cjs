@@ -230,6 +230,84 @@ test('a club plan on the person name still shows when the CNPJ only has a store 
   assert.match(match.validUntil, /^2026-12-10/);
 });
 
+test('a repeated person name still shows the only Club charge on that name', () => {
+  const data = snapshot({
+    customers: [
+      { id: 'cus_store', name: 'Priscila Guedes Ayres', email: 'staart.seg@gmail.com', cpfCnpj: '59.941.177/0001-35' },
+      { id: 'cus_club', name: 'Priscila Guedes Ayres', email: 'priscilaguedes357@gmail.com', cpfCnpj: '082.183.439-89' },
+    ],
+    subscriptions: [{
+      id: 'sub_basic',
+      customer: 'cus_club',
+      value: 149.97,
+      cycle: 'MONTHLY',
+      status: 'ACTIVE',
+      billingType: 'CREDIT_CARD',
+      description: 'Assinatura do Plano Basic - Club de Vantagens Empresariais',
+      dateCreated: '2026-12-21',
+      nextDueDate: '2027-01-21',
+      deleted: false,
+    }],
+    payments: [
+      {
+        id: 'pay_store',
+        customer: 'cus_store',
+        value: 1151.6,
+        status: 'RECEIVED',
+        billingType: 'PIX',
+        description: 'Referente Pedido 98884.',
+        paymentDate: '2026-12-20',
+        dueDate: '2026-12-25',
+      },
+      {
+        id: 'pay_basic',
+        customer: 'cus_club',
+        subscription: 'sub_basic',
+        value: 149.97,
+        status: 'CONFIRMED',
+        billingType: 'CREDIT_CARD',
+        paymentDate: null,
+        clientPaymentDate: '2026-12-21',
+        dueDate: '2026-12-21',
+      },
+    ],
+  });
+  const match = asaasDeskForMember(indexAsaasCustomers(data), {
+    email: 'desarttec.seg@gmail.com',
+    document: '59941377000123',
+    name: 'Priscila Guedes Ayres',
+    companyName: 'ECO PRINT TORRES (STAARTFC)',
+  }, new Date('2026-12-21T16:00:00.000Z'));
+  assert.equal(match.signed, true);
+  assert.equal(match.active, true);
+  assert.equal(match.plan.name, 'Plano Basic');
+  assert.equal(match.plan.monthlyPriceCents, 14997);
+  assert.match(match.validUntil, /^2027-01-21/);
+});
+
+test('two Club charges on the same person name stay unmatched', () => {
+  const data = snapshot({
+    customers: [
+      { id: 'cus_a', name: 'Priscila Guedes Ayres', email: 'a@example.com', cpfCnpj: '08218343989' },
+      { id: 'cus_b', name: 'Priscila Guedes Ayres', email: 'b@example.com', cpfCnpj: '11144477735' },
+    ],
+    subscriptions: [
+      { id: 'sub_a', customer: 'cus_a', value: 149.97, cycle: 'MONTHLY', status: 'ACTIVE', billingType: 'CREDIT_CARD', description: 'Plano Basic', dateCreated: '2026-12-21', nextDueDate: '2027-01-21', deleted: false },
+      { id: 'sub_b', customer: 'cus_b', value: 149.97, cycle: 'MONTHLY', status: 'ACTIVE', billingType: 'CREDIT_CARD', description: 'Plano Basic', dateCreated: '2026-12-21', nextDueDate: '2027-01-21', deleted: false },
+    ],
+    payments: [
+      { id: 'pay_a', customer: 'cus_a', subscription: 'sub_a', value: 149.97, status: 'CONFIRMED', billingType: 'CREDIT_CARD', clientPaymentDate: '2026-12-21', dueDate: '2026-12-21' },
+      { id: 'pay_b', customer: 'cus_b', subscription: 'sub_b', value: 149.97, status: 'CONFIRMED', billingType: 'CREDIT_CARD', clientPaymentDate: '2026-12-21', dueDate: '2026-12-21' },
+    ],
+  });
+  const match = asaasDeskForMember(indexAsaasCustomers(data), {
+    email: 'desarttec.seg@gmail.com',
+    document: '59941377000123',
+    name: 'Priscila Guedes Ayres',
+  }, new Date('2026-12-21T16:00:00.000Z'));
+  assert.equal(match, null);
+});
+
 test('a store order does not replace the club plan on the same Asaas customer', () => {
   const data = snapshot();
   data.subscriptions.push({

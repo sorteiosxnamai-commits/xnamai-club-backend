@@ -65,6 +65,7 @@ export type AsaasPayment = {
   creditDate?: string | null;
   dateCreated?: string | null;
   deleted?: boolean | null;
+  externalReference?: string | null;
 };
 
 export type AsaasCustomer = {
@@ -99,6 +100,23 @@ export function reaisToCents(value: number) {
 /** Store checkout text. Those charges are not Club subscription revenue. */
 export function isStoreOrder(description?: string | null) {
   return /pedido\s*\d+/i.test(description ?? '');
+}
+
+/** Pix that arrived in the account without a Club charge. Asaas creates these automatically. */
+export function isAutomaticAccountPix(description?: string | null) {
+  return /cobran[cç]a gerada automaticamente a partir de pix recebido/i.test(description ?? '');
+}
+
+function isClubText(description?: string | null) {
+  return /basic|fast\s*pass|prior|launch|lan[cç]|xnamai|mensalidade|s[oó]cio|club de vantagens/i.test(description ?? '');
+}
+
+/** Paid Club charge. Store orders, loose account Pix, and unidentified receipts stay out. */
+export function isClubPayment(payment: AsaasPayment, storeIds: Set<string> = new Set()) {
+  if (payment.deleted || isStorePayment(payment, storeIds) || isAutomaticAccountPix(payment.description)) return false;
+  if (payment.subscription && !storeIds.has(payment.subscription)) return true;
+  if (isClubText(payment.description)) return true;
+  return /^pix:/i.test(payment.externalReference ?? '');
 }
 
 export function storeSubscriptionIds(subscriptions: AsaasSubscription[]) {
@@ -239,7 +257,7 @@ export function asaasReceivedCents(
   const ids = new Set<string>();
   let cents = 0;
   for (const payment of payments) {
-    if (payment.deleted || !payment.id || ids.has(payment.id) || isStorePayment(payment, storeIds)) continue;
+    if (payment.deleted || !payment.id || ids.has(payment.id) || !isClubPayment(payment, storeIds)) continue;
     if (!payment.status || !PAID_PAYMENT_STATUSES.has(payment.status)) continue;
     const paid = parseAsaasDate(payment.paymentDate || payment.clientPaymentDate || payment.creditDate);
     if (!paid || paid < start || paid >= end) continue;
@@ -256,7 +274,7 @@ export function asaasOneTimeCents(snapshot: AsaasSnapshot, at: Date, start: Date
   const storeIds = storeSubscriptionIds(snapshot.subscriptions);
   let cents = 0;
   for (const payment of snapshot.payments) {
-    if (payment.deleted || !payment.status || !PAID_PAYMENT_STATUSES.has(payment.status) || isStorePayment(payment, storeIds)) continue;
+    if (payment.deleted || !payment.status || !PAID_PAYMENT_STATUSES.has(payment.status) || !isClubPayment(payment, storeIds)) continue;
     const paid = parseAsaasDate(payment.paymentDate || payment.clientPaymentDate || payment.dueDate);
     if (!paid || paid < start || paid >= end) continue;
     if (payment.subscription && recurring.has(payment.subscription)) continue;
