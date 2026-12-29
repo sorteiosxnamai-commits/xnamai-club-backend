@@ -400,7 +400,7 @@ export async function repairPaidThroughSubscriptions(syncPayments = false) {
       const before = subscription.status;
       // Canceled subscriptions are absent from Stripe's active subscription list.
       // Their old local paid invoice must not hide a renewal paid afterward.
-      if (syncPayments && subscription.gatewaySubscriptionId) await syncStripeInvoices(subscription);
+      if (syncPayments && subscription.gatewaySubscriptionId && subscription.provider !== 'asaas') await syncStripeInvoices(subscription);
       const next = await applyPaidPeriodAccess(subscription);
       if (next.status !== before) updated += 1;
     } catch (error) {
@@ -411,7 +411,7 @@ export async function repairPaidThroughSubscriptions(syncPayments = false) {
 }
 
 export async function syncStripeInvoices(subscription: Subscription) {
-  if (!subscription.gatewaySubscriptionId || !stripe) return;
+  if (!subscription.gatewaySubscriptionId || subscription.provider === 'asaas' || !stripe) return;
 
   const list = await stripe.invoices.list({
     subscription: subscription.gatewaySubscriptionId,
@@ -618,7 +618,7 @@ export async function syncAllStripeInvoices(limit = 100) {
   if (!stripe) return;
   const subscriptions = await AppDataSource.getRepository(Subscription).find({ take: limit });
   for (const subscription of subscriptions) {
-    if (!subscription.gatewaySubscriptionId) continue;
+    if (!subscription.gatewaySubscriptionId || subscription.provider === 'asaas') continue;
     try {
       const current = await stripe.subscriptions.retrieve(subscription.gatewaySubscriptionId);
       const item = current.items.data[0];

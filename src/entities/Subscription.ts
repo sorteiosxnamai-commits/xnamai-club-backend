@@ -50,6 +50,9 @@ export class Subscription {
   @Column({ type: 'varchar', nullable: true })
   gatewaySubscriptionId!: string | null;
 
+  @Column({ type: 'varchar', nullable: true })
+  provider!: string | null;
+
   @OneToMany(() => Invoice, (invoice) => invoice.subscription)
   invoices!: Invoice[];
 

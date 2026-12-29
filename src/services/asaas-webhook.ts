@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'crypto';
 import { env } from '../config/env';
+import { persistAsaasPayment } from './asaas-membership';
 import { confirmAsaasPixPayment, confirmTironiLinkPayment, parsePixReference } from './asaas-pix';
 import { tironiPixPlan } from '../config/club-pricing';
 
@@ -34,6 +35,7 @@ export type AsaasWebhookEvent = {
 
 type ConfirmPix = (userId: string, paymentId: string) => Promise<{ paid: boolean; status?: string | null }>;
 type ConfirmLink = (paymentId: string) => Promise<{ applied: boolean; reason?: string }>;
+type PersistPayment = (paymentId: string) => Promise<{ applied: boolean; reason?: string }>;
 
 export type AsaasWebhookResult = {
   status: number;
@@ -145,6 +147,7 @@ export async function processAsaasWebhook(
   body: unknown,
   confirm: ConfirmPix = confirmAsaasPixPayment,
   confirmLink: ConfirmLink = confirmTironiLinkPayment,
+  persistPayment: PersistPayment = persistAsaasPayment,
 ): Promise<AsaasWebhookResult> {
   if (webhookTokens().length === 0) {
     return { status: 503, body: { message: 'Webhook Asaas sem token configurado.' } };
@@ -175,8 +178,16 @@ export async function processAsaasWebhook(
       if (linked.applied) return { status: 200, body: { received: true, applied: true } };
       return { status: 200, body: { received: true, ignored: linked.reason ?? 'not_club_pix' } };
     }
-    remember(event.id);
-    return { status: 200, body: { received: true, ignored: 'not_club_pix' } };
+    try {
+      const persisted = await persistPayment(event.payment.id);
+      remember(event.id);
+      if (persisted.applied) return { status: 200, body: { received: true, applied: true } };
+      const ignored = persisted.reason === 'unmatched_customer' ? 'unmatched_customer' : 'not_club_pix';
+      return { status: 200, body: { received: true, ignored } };
+    } catch (error) {
+      console.error('Falha ao gravar assinatura Asaas pelo webhook:', error);
+      throw error;
+    }
   }
 
   try {

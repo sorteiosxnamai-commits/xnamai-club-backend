@@ -283,12 +283,13 @@ adminRouter.get('/subscriptions', async (_req, res) => {
     cancelledAt: subscription.cancelledAt,
     createdAt: subscription.createdAt,
     gatewaySubscriptionId: subscription.gatewaySubscriptionId,
-    provider: 'stripe' as const,
+    provider: subscription.provider === 'asaas' ? 'asaas' as const : 'stripe' as const,
     frequency: subscription.gatewaySubscriptionId ? 'Mensal' : 'Avulsa',
     plan: planSummary(subscription.plan),
     customer: customerSummary(subscription.user),
   }));
-  const remote = asaasSnapshot ? asaasSubscriptionRows(asaasSnapshot) : [];
+  const storedAsaasIds = new Set(rows.filter((subscription) => subscription.provider === 'asaas' && subscription.gatewaySubscriptionId).map((subscription) => subscription.gatewaySubscriptionId));
+  const remote = (asaasSnapshot ? asaasSubscriptionRows(asaasSnapshot) : []).filter((row) => !storedAsaasIds.has(row.gatewaySubscriptionId));
   res.json([...local, ...remote].sort((a, b) => paymentSortKey({ createdAt: b.createdAt }) - paymentSortKey({ createdAt: a.createdAt })));
 });
 

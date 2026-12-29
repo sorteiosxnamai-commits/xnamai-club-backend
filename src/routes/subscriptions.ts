@@ -13,6 +13,8 @@ import { PaymentMethod, PaymentMethodType } from '../entities/PaymentMethod';
 import { clubOffer } from '../config/club-pricing';
 import { reservePrioritySeat, releasePrioritySeat } from '../services/priority-capacity';
 import { confirmAsaasPixPayment, createAsaasPixQr } from '../services/asaas-pix';
+import { cancelAsaasMembership, syncUserAsaasMembership } from '../services/asaas-membership';
+import { isAsaasMembership, isStripeGatewayId } from '../services/gateway';
 import { applyOneTimePixPayment, applySetupPaymentMethod, auditSubscription, enforceSingleActiveStripeSubscription, expireOpenSubscriptionCheckouts, findBlockingStripeSubscription, PAYMENT_METHOD_UPDATE_PURPOSE, PIX_MONTH_PURPOSE, recordStripeInvoice, syncStripeInvoices, upsertLocalSubscription } from '../services/stripe-billing';
 
 export const subscriptionsRouter = Router();
@@ -26,7 +28,7 @@ function paymentInProgress(row: Subscription, code: 'LAUNCH' | 'PRIORITY') {
     || Boolean(row.gatewaySubscriptionId);
   if (!open) return false;
   // PIX Basic has no Stripe subscription. Paying Fast Pass replaces that month instead of opening a second contract.
-  if (code === 'PRIORITY' && row.plan?.code === 'LAUNCH' && !row.gatewaySubscriptionId) return false;
+  if (code === 'PRIORITY' && row.plan?.code === 'LAUNCH' && (!row.gatewaySubscriptionId || isAsaasMembership(row))) return false;
   return true;
 }
 
@@ -189,12 +191,15 @@ subscriptionsRouter.post('/checkout', requireBusinessRegistration, async (req, r
     const boletoToReplace = replaceBoleto && paymentMethodType === 'PIX_RECURRING' && method?.type === PaymentMethodType.BOLETO
       ? await AppDataSource.getRepository(Subscription).findOne({ where: { user: { id: user.id } }, order: { createdAt: 'DESC' } })
       : null;
-    if (existing?.gatewaySubscriptionId) {
-      const current = await stripe.subscriptions.retrieve(existing.gatewaySubscriptionId, { expand: ['default_payment_method', 'latest_invoice'] });
-      existing = await upsertLocalSubscription({ user, plan: existing.plan, stripeSubscription: current });
+    if (isStripeGatewayId(existing)) {
+      const current = await stripe.subscriptions.retrieve(existing!.gatewaySubscriptionId!, { expand: ['default_payment_method', 'latest_invoice'] });
+      existing = await upsertLocalSubscription({ user, plan: existing!.plan, stripeSubscription: current });
       if (existing.status === SubscriptionStatus.CANCELLED) existing = null;
     }
-    if (existing?.gatewaySubscriptionId && boletoToReplace?.id !== existing.id) {
+    if (isStripeGatewayId(existing) && boletoToReplace?.id !== existing?.id) {
+      return res.status(409).json({ message: 'O usuário já possui uma assinatura ativa.' });
+    }
+    if (isAsaasMembership(existing) && existing?.status === SubscriptionStatus.ACTIVE && boletoToReplace?.id !== existing.id) {
       return res.status(409).json({ message: 'O usuário já possui uma assinatura ativa.' });
     }
     const pixCovered = method?.type === PaymentMethodType.PIX_RECURRING && Boolean(existing?.currentPeriodEnd && new Date(existing.currentPeriodEnd).getTime() > Date.now());
@@ -378,7 +383,7 @@ subscriptionsRouter.post('/payment-method', async (req, res) => {
       return res.status(409).json({ message: 'Assinatura cancelada. Para usar outro cartão, assine novamente.' });
     }
 
-    if (!subscription.gatewaySubscriptionId) {
+    if (!isStripeGatewayId(subscription)) {
       return res.status(409).json({ message: 'A assinatura atual não está vinculada à Stripe.' });
     }
 
@@ -446,10 +451,16 @@ subscriptionsRouter.get('/payment-method/confirm', async (req, res) => {
 });
 
 subscriptionsRouter.get('/me', async (req, res) => {
-  const subscription = await AppDataSource.getRepository(Subscription).findOne({
+  try {
+    await syncUserAsaasMembership(req.auth!.sub);
+  } catch (error) {
+    console.error('Falha ao gravar a assinatura Asaas do cliente:', error);
+  }
+  const subscriptions = await AppDataSource.getRepository(Subscription).find({
     where: { user: { id: req.auth!.sub } },
     order: { createdAt: 'DESC' },
   });
+  const subscription = subscriptions.find((row) => row.status !== SubscriptionStatus.CANCELLED) ?? subscriptions[0];
   if (!subscription) return res.status(404).json({ message: 'Nenhuma assinatura encontrada.' });
   res.json(subscription);
 });
@@ -500,17 +511,17 @@ subscriptionsRouter.post('/upgrade', requireBusinessRegistration, async (req, re
     if (subscription.plan.code !== 'LAUNCH' || targetPlan.code !== 'PRIORITY') {
       return res.status(409).json({ message: 'Este upgrade não está disponível para a assinatura atual.' });
     }
-    if (!subscription.gatewaySubscriptionId) {
+    if (!isStripeGatewayId(subscription)) {
       return res.status(409).json({ message: 'A assinatura atual não está vinculada à Stripe.' });
     }
 
     const stripe = requireStripe();
-    const current = await stripe.subscriptions.retrieve(subscription.gatewaySubscriptionId);
+    const current = await stripe.subscriptions.retrieve(subscription.gatewaySubscriptionId!);
     const item = current.items.data[0];
     if (!item) return res.status(409).json({ message: 'A assinatura Stripe não possui um item atualizável.' });
 
     priorityLease = await reservePrioritySeat(req.auth!.sub);
-    const upgraded = await stripe.subscriptions.update(subscription.gatewaySubscriptionId, {
+    const upgraded = await stripe.subscriptions.update(subscription.gatewaySubscriptionId!, {
       items: [{ id: item.id, price: targetPlan.stripePriceId }],
       metadata: {
         ...current.metadata,
@@ -553,12 +564,15 @@ subscriptionsRouter.post('/:id/resume', async (req, res) => {
     if (subscription.status !== SubscriptionStatus.ACTIVE || !subscription.cancelledAt) {
       return res.status(409).json({ message: 'Esta assinatura não possui cancelamento agendado.' });
     }
-    if (!subscription.gatewaySubscriptionId) {
+    if (isAsaasMembership(subscription)) {
+      return res.status(409).json({ message: 'A assinatura Asaas cancelada não pode ser retomada por aqui. Fale com o atendimento.' });
+    }
+    if (!isStripeGatewayId(subscription)) {
       return res.status(409).json({ message: 'A assinatura atual não está vinculada à Stripe.' });
     }
 
     const stripe = requireStripe();
-    const resumed = await stripe.subscriptions.update(subscription.gatewaySubscriptionId, {
+    const resumed = await stripe.subscriptions.update(subscription.gatewaySubscriptionId!, {
       cancel_at_period_end: false,
       expand: ['default_payment_method', 'latest_invoice'],
     });
@@ -591,14 +605,27 @@ subscriptionsRouter.post('/:id/cancel', async (req, res) => {
       return res.status(409).json({ message: 'O cancelamento já foi solicitado. O acesso permanece até o fim do período pago.' });
     }
 
-    if (subscription.gatewaySubscriptionId) {
+    if (isAsaasMembership(subscription) || (!subscription.gatewaySubscriptionId && !subscription.provider)) {
+      try {
+        await syncUserAsaasMembership(req.auth!.sub);
+      } catch (error) {
+        console.error('Falha ao atualizar a assinatura Asaas antes do cancelamento:', error);
+      }
+      const latest = await repo.findOne({ where: { id: subscription.id }, relations: ['user', 'plan'] });
+      if (latest && (isAsaasMembership(latest) || latest.gatewaySubscriptionId)) {
+        const cancelled = await cancelAsaasMembership(latest);
+        return res.json(subscriptionPublicView(cancelled));
+      }
+    }
+
+    if (isStripeGatewayId(subscription)) {
       try {
         const stripe = requireStripe();
-        const current = await stripe.subscriptions.retrieve(subscription.gatewaySubscriptionId);
+        const current = await stripe.subscriptions.retrieve(subscription.gatewaySubscriptionId!);
         if (current.status === 'canceled' || current.status === 'incomplete_expired') {
           subscription.status = SubscriptionStatus.CANCELLED;
         } else {
-          await stripe.subscriptions.update(subscription.gatewaySubscriptionId, { cancel_at_period_end: true });
+          await stripe.subscriptions.update(subscription.gatewaySubscriptionId!, { cancel_at_period_end: true });
         }
       } catch (error) {
         if (!isIgnorableStripeCancelError(error)) throw error;
@@ -613,7 +640,7 @@ subscriptionsRouter.post('/:id/cancel', async (req, res) => {
     await auditSubscription(req.auth!.sub, subscription.id, 'SUBSCRIPTION_CANCELLED');
     res.json(subscriptionPublicView(subscription));
   } catch (error) {
-    console.error('Falha ao cancelar assinatura Stripe:', error);
+    console.error('Falha ao cancelar assinatura:', error);
     if (res.headersSent) return;
     return res.status(400).json({ message: 'Não foi possível cancelar a assinatura. Tente novamente.' });
   }

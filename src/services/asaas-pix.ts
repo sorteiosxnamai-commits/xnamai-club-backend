@@ -195,6 +195,7 @@ async function grantAsaasPixMonth(user: User, code: 'LAUNCH' | 'PRIORITY', payme
   subscription.cancelledAt = null;
   subscription.gatewayCustomerId = payment.customer ?? subscription.gatewayCustomerId ?? null;
   subscription.gatewaySubscriptionId = null;
+  subscription.provider = 'asaas';
   const activationLease = plan.code === 'PRIORITY' ? await reservePrioritySeat(user.id) : null;
   await subscriptionRepo.save(subscription);
   if (activationLease) await releasePrioritySeat(activationLease);
