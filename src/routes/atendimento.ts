@@ -17,7 +17,7 @@ import { reconcilePaidPixSessions, repairPaidThroughSubscriptions, syncRecentStr
 import { loadStripeSubscriptions } from '../services/stripe-mrr';
 import { applyStripeDesk, indexStripeSubscriptions, stripeDeskForMember, type StripeDeskIndex, type StripeDeskSource } from '../services/stripe-desk';
 
-const MEMBERS_CACHE_KEY = 'atendimento:members:v13';
+const MEMBERS_CACHE_KEY = 'atendimento:members:v14';
 const MEMBERS_CACHE_TTL = 5 * 60;
 const DESK_REFRESH_INTERVAL_MS = 60_000;
 const REFRESH_SYNC_BUDGET_MS = 4000;

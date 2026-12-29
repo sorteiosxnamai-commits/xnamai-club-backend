@@ -80,6 +80,7 @@ export function createApp() {
     res.json({
       ok: true,
       service: 'xnamai-club-backend',
+      revision: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? null,
       database: AppDataSource.isInitialized,
     });
   });
