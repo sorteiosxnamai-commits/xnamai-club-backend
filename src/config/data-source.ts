@@ -13,8 +13,10 @@ import { RecoveryRateLimit } from '../entities/RecoveryRateLimit';
 import { SiteContent } from '../entities/SiteContent';
 import { PriorityReservation } from '../entities/PriorityReservation';
 import { OperationalCorrections1793836800000 } from '../migrations/1793836800000-OperationalCorrections';
+import { SubscriptionProvider1798502400000 } from '../migrations/1798502400000-SubscriptionProvider';
 
 const entities = [User, Plan, Subscription, PaymentMethod, Invoice, PaymentAttempt, AuditLog, RecoveryRateLimit, SiteContent, PriorityReservation];
+const migrations = [OperationalCorrections1793836800000, SubscriptionProvider1798502400000];
 const dbType = (process.env.DB_TYPE || 'sqlite').toLowerCase();
 const synchronize = (process.env.TYPEORM_SYNCHRONIZE || 'true') === 'true';
 
@@ -92,7 +94,7 @@ function createDataSource(): DataSource {
       synchronize,
       logging: false,
       entities,
-      migrations: [OperationalCorrections1793836800000],
+      migrations,
     });
   }
 
@@ -104,7 +106,7 @@ function createDataSource(): DataSource {
     synchronize,
     logging: false,
     entities,
-    migrations: [OperationalCorrections1793836800000],
+    migrations,
   });
 }
 
@@ -117,6 +119,7 @@ export async function initializeDatabase(retries = 3) {
       if (!AppDataSource.isInitialized) {
         await AppDataSource.initialize();
       }
+      await AppDataSource.runMigrations();
       return;
     } catch (error) {
       lastError = error;

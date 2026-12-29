@@ -94,7 +94,7 @@ export async function buildRevenueForecast() {
   let unpricedSubscribers = 0;
   for (const subscription of subscriptions) {
     if (subscription.cancelledAt) continue;
-    if (!subscription.gatewaySubscriptionId) continue;
+    if (!subscription.gatewaySubscriptionId || subscription.provider === 'asaas') continue;
     const method = subscription.user?.paymentMethods?.filter(row => row.active)
       .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
     if (method?.type === PaymentMethodType.PIX_RECURRING) continue;

@@ -8,6 +8,8 @@ import { Invoice } from '../entities/Invoice';
 import { PaymentMethod } from '../entities/PaymentMethod';
 import { membershipAccess, pickPrimarySubscription } from '../services/membership-access';
 import { reconcileTironiTechPixLinks } from '../services/asaas-pix';
+import { syncUserAsaasMembership } from '../services/asaas-membership';
+import { isAsaasMembership, isStripeGatewayId } from '../services/gateway';
 import { reconcileUserPixPayments, syncStripeInvoices } from '../services/stripe-billing';
 import { noteMembersChanged } from './atendimento';
 
@@ -26,6 +28,11 @@ customerRouter.get('/dashboard', async (req, res) => {
   } catch (error) {
     console.error('Falha ao confirmar PIX da Tironi Tech:', error);
   }
+  try {
+    await syncUserAsaasMembership(req.auth!.sub);
+  } catch (error) {
+    console.error('Falha ao gravar a assinatura Asaas do cliente:', error);
+  }
   const subscriptions = await AppDataSource.getRepository(Subscription).find({
     where: { user: { id: req.auth!.sub } },
     order: { createdAt: 'ASC' },
@@ -35,9 +42,9 @@ customerRouter.get('/dashboard', async (req, res) => {
     order: { createdAt: 'DESC' },
   });
   for (const row of subscriptions) {
-    if (!row.gatewaySubscriptionId) continue;
+    if (!isStripeGatewayId(row) || isAsaasMembership(row)) continue;
     try {
-      const current = await requireStripe().subscriptions.retrieve(row.gatewaySubscriptionId);
+      const current = await requireStripe().subscriptions.retrieve(row.gatewaySubscriptionId!);
       if (current.status === 'canceled' || current.status === 'incomplete_expired') {
         row.status = SubscriptionStatus.CANCELLED;
         row.cancelledAt = row.cancelledAt ?? (current.canceled_at ? new Date(current.canceled_at * 1000) : new Date());
@@ -47,7 +54,7 @@ customerRouter.get('/dashboard', async (req, res) => {
       console.error('Falha ao sincronizar cancelamento Stripe:', error);
     }
     try {
-      await syncStripeInvoices(row);
+      if (isStripeGatewayId(row)) await syncStripeInvoices(row);
     } catch (error) {
       console.error('Falha ao sincronizar faturas Stripe:', error);
     }
