@@ -337,3 +337,13 @@ test('a store order does not replace the club plan on the same Asaas customer', 
   assert.equal(match.plan.monthlyPriceCents, 29797);
   assert.match(match.validUntil, /^2026-12-02/);
 });
+
+test('CPF de outro cadastro não duplica acesso do titular confirmado', () => {
+  const data = snapshot();
+  const customer = data.customers[0];
+  customer.id = data.subscriptions[0].customer = data.payments[0].customer = 'cus_000225538011';
+  customer.email = 'titular@example.org';
+  const index = indexAsaasCustomers(data);
+  assert.equal(asaasDeskForMember(index, { document: customer.cpfCnpj, email: 'outro@example.org' }, now), null);
+  assert.equal(asaasDeskForMember(index, { email: customer.email }, now).active, true);
+});

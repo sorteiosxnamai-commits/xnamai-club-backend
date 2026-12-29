@@ -19,7 +19,7 @@ import {
   type AsaasSnapshot,
   type AsaasSubscription,
 } from './asaas-billing';
-import { asaasDeskForMember, indexAsaasCustomers } from './asaas-desk';
+import { asaasDeskForMember, indexAsaasCustomers, matchesAsaasOwner } from './asaas-desk';
 import { audit } from './audit';
 import { isAsaasMembership } from './gateway';
 import { membershipAccess } from './membership-access';
@@ -158,6 +158,9 @@ async function uniqueClubUserForCustomer(customer: AsaasCustomer) {
       .getMany();
     for (const row of rows) matches.set(row.id, row);
   }
+  for (const [id, row] of matches) {
+    if (!matchesAsaasOwner(customer, row.email)) matches.delete(id);
+  }
   if (matches.size !== 1) return null;
   return [...matches.values()][0];
 }
@@ -172,7 +175,7 @@ async function customersForUser(user: User, client: AsaasMembershipClient) {
   if (document.length >= 11) {
     for (const customer of await client.findCustomers({ cpfCnpj: document })) found.set(customer.id, customer);
   }
-  return [...found.values()];
+  return [...found.values()].filter(customer => matchesAsaasOwner(customer, email));
 }
 
 function clubSnapshot(customers: AsaasCustomer[], subscriptions: AsaasSubscription[], payments: AsaasPayment[]): AsaasSnapshot {

@@ -132,6 +132,11 @@ function clubCustomerNamed(index: AsaasDeskIndex, label?: string | null) {
   return club.length === 1 ? club[0] : null;
 }
 
+// Titularidade conferida pelo atendimento: o CPF do pagador pertence a outro cadastro.
+export function matchesAsaasOwner(customer: AsaasCustomer, email?: string | null) {
+  return customer.id !== 'cus_000225538011' || Boolean(emailKey(email) && emailKey(email) === emailKey(customer.email));
+}
+
 function uniqueCustomers(index: AsaasDeskIndex, identity: { email?: string | null; document?: string | null; name?: string | null; companyName?: string | null }) {
   const found = new Map<string, AsaasCustomer>();
   const email = emailKey(identity.email);
@@ -146,7 +151,7 @@ function uniqueCustomers(index: AsaasDeskIndex, identity: { email?: string | nul
       if (named) found.set(named.id, named);
     }
   }
-  return [...found.values()];
+  return [...found.values()].filter(customer => matchesAsaasOwner(customer, email));
 }
 
 function addCycle(from: Date, cycle?: string | null) {
